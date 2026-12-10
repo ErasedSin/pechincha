@@ -9,7 +9,7 @@ Compara preço de mercado e de combustível perto de você e mostra a **economia
 - **Combustível.** Preços reais de cerca de 7.500 postos em 390 cidades, do levantamento semanal da ANP. Ele mostra os postos perto de você, do mais em conta para o mais caro, já somando a ida e a volta. Por exemplo: se um posto 3 km mais longe é R$ 0,10 mais barato, para 40 litros você economiza R$ 4,00, mas gasta uns R$ 3,80 para ir e voltar. Ele avisa quando não compensa. Também tem gás de cozinha (botijão 13 kg).
 - **Lista de compras.** Você monta a lista e ele diz em qual mercado ela sai mais barata, contando o deslocamento. Também diz se vale a pena dividir a compra entre dois mercados.
 - **Mercados.** Os mercados, atacarejos, hortifrútis, açougues e padarias perto de você aparecem sozinhos (OpenStreetMap). Você anota os preços e a tabela mostra o mais barato de cada produto em verde.
-- **Ler nota fiscal.** Aponte a câmera pro QR Code do cupom (NFC-e) e ele anota todos os preços da compra de uma vez. Funciona em SP, RS, PE e nos estados que usam o sistema da Sefaz-RS; MG e PR pedem captcha e não dá.
+- **Ler nota fiscal.** Aponte a câmera pro QR Code do cupom (NFC-e) e ele anota todos os preços da compra de uma vez. Nos estados em que o site da Receita deixa (RS, PE, AL, MS e outros), ele lê sozinho pelo servidor. Onde o site bloqueia robôs ou pede captcha (SP, MG, PR, BA), você abre a nota, copia o texto da página e cola no app, que lê do mesmo jeito.
 - **Compartilhar.** Em Ajustes dá para salvar os preços num arquivo e mandar para alguém abrir no app dele.
 
 ## De onde vêm os dados
@@ -36,6 +36,7 @@ data/combustivel/               preços da ANP por estado (UF.json) e coordenada
 tools/atualizar_anp.py          baixa a planilha da semana e gera os JSON
 tools/geocodificar.py           acha as coordenadas dos postos novos
 servidor/worker.js              lê a nota fiscal (Cloudflare Worker, não guarda nada)
+servidor/wrangler.toml          publicar o servidor: cd servidor && npx wrangler deploy
 ```
 
 Atualizar na mão:

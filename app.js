@@ -3,7 +3,7 @@
 const CHAVE = 'pechincha:v1';
 const FATOR_RUA = 1.3;
 const RAIO_POSTOS_KM = 25;
-let NFCE_API = '';
+let NFCE_API = 'https://pechincha-nfce.erasedsin.workers.dev';
 try { NFCE_API = localStorage.getItem('pechincha:api') || NFCE_API; } catch (_) { /* sem armazenamento */ }
 const JSQR = { src: 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', sri: 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx' };
 const COMBUSTIVEIS = [
@@ -761,6 +761,7 @@ function abrirNovoMercado(existente) {
   nome.focus();
 }
 
+const UF_SEM_LEITURA = new Set(['SP', 'MG', 'PR', 'BA']);
 const UF_CODIGO = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO', 21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL', 28: 'SE', 29: 'BA', 31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS', 50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
 const PALAVRAS_VAZIAS = new Set(['ltda', 'sa', 's', 'a', 'me', 'epp', 'eireli', 'cia', 'de', 'da', 'do', 'das', 'dos', 'e', 'comercio', 'comercial', 'alimentos', 'industria', 'distribuidora', 'filial', 'mercado', 'mercados', 'supermercado', 'supermercados', 'atacadista', 'atacado', 'varejo', 'loja', 'lojas', 'brasil']);
 let cameraAtual = null;
@@ -865,7 +866,8 @@ function abrirLeitorNota() {
       h('button', { class: 'btn-sec', type: 'button', onclick: () => foto.click() }, 'Tirar foto do QR'), foto),
     h('form', { class: 'form-linha', onsubmit: (ev) => { ev.preventDefault(); if (campoLink.value.trim()) processarNota(campoLink.value.trim()); } },
       campoLink, h('button', { class: 'btn', type: 'submit' }, 'Ler')),
-    h('p', { class: 'dica', text: 'Funciona com o cupom fiscal (NFC-e) de SP, RS, PE e dos estados que usam o sistema da Sefaz-RS. Em MG e no PR o site da Receita pede verificação humana, então lá não dá pra ler sozinho.' }));
+    h('button', { class: 'btn-sec', type: 'button', onclick: () => { pararCamera(); abrirColarTexto(null, ''); } }, 'Colar o texto da nota'),
+    h('p', { class: 'dica', text: 'Funciona com o cupom fiscal (NFC-e) de todo o Brasil. Em alguns estados (como SP e MG) o site da Receita não deixa o app ler sozinho; aí eu te mostro como copiar o texto da nota em 3 toques.' }));
   abrirPainel('Ler nota fiscal', corpo);
   ligarCamera(video, status);
 }
@@ -921,32 +923,82 @@ async function processarNota(texto) {
     return;
   }
   const uf = UF_CODIGO[achada.chave.slice(0, 2)] || '';
-  const avisoFalha = (msg) => abrirPainel('Ler nota fiscal', h('div', { class: 'tela', style: 'padding:0' },
-    h('p', { text: msg }),
-    h('div', { class: 'botoes' },
-      h('a', { class: 'btn-sec', href: achada.link, target: '_blank', rel: 'noopener' }, 'Ver a nota no site da Receita'),
-      h('button', { class: 'btn', type: 'button', onclick: abrirLeitorNota }, 'Ler outra'))));
-  if (!NFCE_API) { avisoFalha('O leitor de notas ainda está sendo ligado. Enquanto isso, anote os preços à mão.'); return; }
+  if (!NFCE_API || UF_SEM_LEITURA.has(uf)) {
+    abrirColarTexto(achada, `O site da Receita de ${uf || 'seu estado'} não deixa o app ler a nota sozinho, mas dá pra você copiar o texto dela:`);
+    return;
+  }
   abrirPainel('Ler nota fiscal', h('div', { class: 'tela', style: 'padding:0' }, h('p', { class: 'carregando', text: `Lendo a nota no site da Receita${uf ? ' (' + uf + ')' : ''}...` })));
   let r;
   try {
     const resp = await fetch(NFCE_API + '?url=' + encodeURIComponent(achada.link), { signal: AbortSignal.timeout(40000) });
     r = await resp.json();
   } catch (_) {
-    avisoFalha('Não consegui falar com o site da Receita agora. Tente de novo daqui a pouco.');
-    return;
+    r = { ok: false, erro: 'sem_resposta' };
   }
   if (!r.ok) {
     const motivos = {
-      captcha: `O site da Receita de ${uf || 'seu estado'} pede verificação humana (captcha), então não dá pra ler a nota sozinho. Anote os preços à mão.`,
-      bloqueio: `O site da Receita de ${uf || 'seu estado'} bloqueia leitura automática. Anote os preços à mão.`,
-      formato: `Ainda não sei ler as notas de ${uf || 'seu estado'}. Anote os preços à mão.`,
-      sefaz_fora: 'O site da Receita não respondeu. Tente de novo daqui a pouco.',
+      captcha: `O site da Receita de ${uf || 'seu estado'} pede verificação humana, então o app não lê a nota sozinho. Mas dá pra você copiar o texto dela:`,
+      bloqueio: `O site da Receita de ${uf || 'seu estado'} não deixa o app ler a nota sozinho. Mas dá pra você copiar o texto dela:`,
+      formato: `Ainda não sei ler sozinho as notas de ${uf || 'seu estado'}. Tente copiando o texto dela:`,
     };
-    avisoFalha(motivos[r.erro] || 'A Receita não devolveu essa nota. Notas muito antigas ou recém-emitidas às vezes não aparecem.');
+    abrirColarTexto(achada, motivos[r.erro] || 'O site da Receita não respondeu agora. Tente de novo daqui a pouco, ou copie o texto da nota:');
     return;
   }
   abrirRevisaoNota({ ...r, uf, link: achada.link });
+}
+
+function abrirColarTexto(achada, explicacao) {
+  const caixa = h('textarea', { rows: 6, placeholder: 'Cole aqui o texto da nota', 'aria-label': 'Texto da nota', style: 'width:100%;font:inherit;padding:10px;border:1.5px solid var(--linha);border-radius:8px;background:var(--superficie);color:inherit' });
+  const status = h('p', { class: 'dica', text: '' });
+  const ler = () => {
+    const nota = lerTextoNota(caixa.value);
+    if (!nota) { status.textContent = 'Não achei os produtos nesse texto. Confira se copiou a página inteira da nota.'; return; }
+    const chave = nota.chave || (achada && achada.chave) || '';
+    abrirRevisaoNota({ ok: true, ...nota, chave, uf: UF_CODIGO[chave.slice(0, 2)] || '', link: achada && achada.link });
+  };
+  abrirPainel('Copiar a nota', h('div', { class: 'tela', style: 'padding:0' },
+    explicacao ? h('p', { text: explicacao }) : null,
+    h('ol', { class: 'passos' },
+      h('li', {}, achada ? h('a', { href: achada.link, target: '_blank', rel: 'noopener' }, 'Abra a nota no site da Receita') : 'Abra a nota no site da Receita (o link do QR Code)',
+        ' e, se pedir, confirme que não é robô.'),
+      h('li', { text: 'Toque e segure no texto, escolha "Selecionar tudo" e depois "Copiar".' }),
+      h('li', { text: 'Volte aqui e cole no quadro abaixo.' })),
+    caixa,
+    h('div', { class: 'botoes' },
+      navigator.clipboard && navigator.clipboard.readText ? h('button', { class: 'btn-sec', type: 'button', onclick: async () => {
+        try { caixa.value = await navigator.clipboard.readText(); ler(); } catch (_) { status.textContent = 'Não consegui colar sozinho. Toque e segure no quadro e escolha "Colar".'; }
+      } }, 'Colar') : null,
+      h('button', { class: 'btn', type: 'button', onclick: ler }, 'Ler texto')),
+    status));
+}
+
+function lerTextoNota(texto) {
+  const t = String(texto || '').replace(/\r/g, '');
+  const num = (v) => { const n = lerNumero(v); return Number.isFinite(n) ? n : null; };
+  const re = /([^\n]*?)\s*\(C(?:ó|o)digo:?\s*([^)]*)\)\s*Qtde\.?:?\s*([\d.,]+)\s*UN:?\s*([A-Za-z]+?)\s*Vl\.?\s*Unit\.?:?\s*([\d.,]+)\s*Vl\.?\s*Total\s*([\d.,]+)/gi;
+  const itens = [];
+  for (const m of t.matchAll(re)) {
+    const nome = m[1].trim();
+    if (!nome) continue;
+    itens.push({ nome, codigo: m[2].trim(), qtd: num(m[3]), un: m[4].toUpperCase(), unitario: num(m[5]), total: num(m[6]) });
+  }
+  if (!itens.length) return null;
+  const linhas = t.split('\n').map((l) => l.trim()).filter(Boolean);
+  const iCnpj = linhas.findIndex((l) => /^CNPJ/i.test(l));
+  const emissao = /Emiss(?:ã|a)o:?\s*(\d{2})\/(\d{2})\/(\d{4})/i.exec(t);
+  const total = /Valor a pagar R\$:?\s*([\d.,]+)/i.exec(t);
+  const chave = /Chave de acesso:?\s*((?:\d\s*){44})/i.exec(t);
+  return {
+    loja: {
+      nome: iCnpj > 0 ? linhas[iCnpj - 1] : 'Loja da nota',
+      cnpj: iCnpj >= 0 ? linhas[iCnpj].replace(/^CNPJ:?\s*/i, '') : '',
+      endereco: iCnpj >= 0 && linhas[iCnpj + 1] ? linhas[iCnpj + 1].split(',').map((x) => x.trim()).filter(Boolean).join(', ') : '',
+    },
+    data: emissao ? `${emissao[3]}-${emissao[2]}-${emissao[1]}` : null,
+    total: total ? num(total[1]) : null,
+    chave: chave ? chave[1].replace(/\D/g, '') : '',
+    itens,
+  };
 }
 
 function lojasParaNota(nota) {

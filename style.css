@@ -225,3 +225,5 @@ td .velho { color: var(--alerta); font-size: 11px; display: block; }
 .resumo-nota strong { font-size: 16px; }
 .rodape-painel { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom, 0px)); margin-bottom: calc(-16px - env(safe-area-inset-bottom, 0px)); background: var(--fundo); padding: 10px 0 calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; gap: 8px; flex-wrap: wrap; box-shadow: 0 -8px 12px -8px rgba(0,0,0,.18); }
 .rodape-painel .btn { flex: 1; }
+.passos { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 14.5px; }
+.passos a { font-weight: 700; color: var(--tinta); }

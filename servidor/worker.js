@@ -92,7 +92,7 @@ export default {
     }
     const nota = lerNfce(html);
     if (!nota || !nota.itens.length) {
-      const motivo = /turnstile|recaptcha|captcha/i.test(html) ? 'captcha' : /TSPD|bobcmn/.test(html) ? 'bloqueio' : 'formato';
+      const motivo = /turnstile|recaptcha|captcha/i.test(html) ? 'captcha' : /TSPD|bobcmn|Request Rejected/.test(html) ? 'bloqueio' : 'formato';
       return resposta({ ok: false, erro: motivo, uf: chave.slice(0, 2) }, 422, origem);
     }
     return resposta({ ok: true, chave, ...nota }, 200, origem);
