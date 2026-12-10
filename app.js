@@ -469,19 +469,177 @@ function distMercado(m) {
   return distanciaKm(E.local, m) * FATOR_RUA;
 }
 
+const TIPOS_LOJA = {
+  supermarket: 'Supermercado', wholesale: 'Atacarejo', convenience: 'Mercadinho',
+  greengrocer: 'Hortifrúti', butcher: 'Açougue', bakery: 'Padaria',
+};
+const FILTROS_LOJA = [['mercado', 'Mercados'], ['wholesale', 'Atacarejo'], ['greengrocer', 'Hortifrúti'], ['butcher', 'Açougue'], ['bakery', 'Padaria'], ['todos', 'Todas']];
+const COR_LOJA = { supermarket: '#c8102e', wholesale: '#7a1fa2', convenience: '#e8590c', greengrocer: '#11795a', butcher: '#8c2f1b', bakery: '#b7791f' };
+const CHAVE_PERTO = 'pechincha:perto';
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+let perto = null;
+try { perto = JSON.parse(localStorage.getItem(CHAVE_PERTO) || 'null'); } catch (_) { perto = null; }
+let buscandoPerto = false;
+let falhaPerto = 0;
+let filtroLoja = 'mercado';
+let todasLojas = false;
+
+async function consultarOverpass(local, raio) {
+  const centro = `${local.lat},${local.lng}`;
+  const q = `[out:json][timeout:25];(nwr["shop"~"^(supermarket|convenience|greengrocer|butcher|bakery)$"]["name"](around:${raio},${centro});nwr["shop"="wholesale"]["name"](around:${Math.max(raio, 15000)},${centro}););out center tags 900;`;
+  let erro;
+  for (const url of OVERPASS) {
+    try {
+      const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout(35000) });
+      if (!r.ok) throw new Error('overpass ' + r.status);
+      const j = await r.json();
+      if (j.remark && !j.elements.length) throw new Error('overpass ' + j.remark);
+      return j.elements.map((el) => {
+        const t = el.tags || {};
+        const lat = el.lat ?? (el.center && el.center.lat);
+        const lng = el.lon ?? (el.center && el.center.lon);
+        const rua = [t['addr:street'], t['addr:housenumber']].filter(Boolean).join(', ');
+        return { id: `osm-${el.type[0]}${el.id}`, nome: t.name.trim(), tipo: t.shop, marca: t.brand || '', endereco: [rua, t['addr:suburb']].filter(Boolean).join(' · '), lat, lng };
+      }).filter((l) => Number.isFinite(l.lat) && Number.isFinite(l.lng) && l.nome);
+    } catch (e) { erro = e; }
+  }
+  throw erro;
+}
+
+function lojasPerto() {
+  if (!perto || !E.local || distanciaKm(perto, E.local) > 2) return null;
+  return perto.lojas.map((l) => ({ ...l, dist: distanciaKm(E.local, l) * FATOR_RUA })).sort((a, b) => a.dist - b.dist);
+}
+
+async function atualizarPerto(forcar) {
+  if (!E.local || buscandoPerto) return;
+  const fresco = perto && distanciaKm(perto, E.local) < 0.5 && Date.now() - perto.quando < 7 * 864e5;
+  if (!forcar && (fresco || Date.now() - falhaPerto < 60000)) return;
+  buscandoPerto = true;
+  renderizarPerto();
+  try {
+    let lojas = await consultarOverpass(E.local, 3000);
+    if (lojas.filter((l) => l.tipo === 'supermarket').length < 5) lojas = await consultarOverpass(E.local, 10000);
+    perto = { lat: E.local.lat, lng: E.local.lng, quando: Date.now(), lojas };
+    try { localStorage.setItem(CHAVE_PERTO, JSON.stringify(perto)); } catch (_) { /* fica só na memória */ }
+  } catch (_) {
+    falhaPerto = Date.now();
+  }
+  buscandoPerto = false;
+  renderizarMercados();
+}
+
+function passaFiltro(l) {
+  if (filtroLoja === 'todos') return true;
+  if (filtroLoja === 'mercado') return l.tipo === 'supermarket' || l.tipo === 'convenience' || l.tipo === 'wholesale';
+  return l.tipo === filtroLoja;
+}
+
+function contarPrecos(mercId) {
+  return Object.keys(E.precos).filter((k) => k.endsWith('|' + mercId)).length;
+}
+
+function garantirMercado(l) {
+  let m = E.mercados.find((x) => x.id === l.id);
+  if (!m) {
+    m = { id: l.id, nome: l.nome, endereco: [TIPOS_LOJA[l.tipo], l.endereco].filter(Boolean).join(' · '), lat: l.lat, lng: l.lng, osm: true };
+    E.mercados.push(m);
+  }
+  return m;
+}
+
+function anotarEm(l) {
+  renderizarMercados();
+  $('#precoMercado').value = l.id;
+  if (mapas.mapaMerc) mapas.mapaMerc.closePopup();
+  $('#cartaoPreco').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setTimeout(() => $('#precoProduto').focus({ preventScroll: true }), 400);
+  avisar('Anotando preços: ' + l.nome);
+}
+
+function renderizarPerto() {
+  const ul = $('#listaPerto');
+  const resumo = $('#pertoResumo');
+  $('#chipsLojas').replaceChildren(...FILTROS_LOJA.map(([id, nome]) => h('button', {
+    type: 'button', role: 'tab', 'aria-selected': String(filtroLoja === id),
+    onclick: () => { filtroLoja = id; todasLojas = false; renderizarPerto(); },
+  }, nome)));
+  $('#btnMapaMerc').hidden = !E.local;
+  if (!E.local) {
+    resumo.textContent = '';
+    ul.replaceChildren(h('li', { class: 'vazio' },
+      h('p', { text: 'Diga onde você está e eu mostro sozinho os mercados, atacarejos, hortifrútis, açougues e padarias perto de você.' }),
+      h('div', { class: 'botoes' },
+        h('button', { class: 'btn', type: 'button', onclick: usarGps }, 'Usar meu GPS'),
+        h('button', { class: 'btn-sec', type: 'button', onclick: () => irPara('ajustes', true) }, 'Digitar endereço'))));
+    return;
+  }
+  const todas = lojasPerto();
+  if (!todas) {
+    resumo.textContent = '';
+    ul.replaceChildren(buscandoPerto
+      ? h('li', { class: 'vazio' }, h('p', { text: 'Procurando lojas perto de você...' }))
+      : h('li', { class: 'vazio' }, h('p', { text: 'Não consegui buscar as lojas agora.' }),
+        h('button', { class: 'btn-sec', type: 'button', onclick: () => atualizarPerto(true) }, 'Tentar de novo')));
+    return;
+  }
+  const filtradas = todas.filter(passaFiltro);
+  resumo.textContent = filtradas.length
+    ? `${filtradas.length} ${filtradas.length === 1 ? 'loja' : 'lojas'} perto de você, da mais perto para a mais longe. Toque em "Anotar preço" quando estiver numa delas.`
+    : 'Não achei lojas deste tipo no mapa perto de você.';
+  const mostrar = todasLojas ? filtradas : filtradas.slice(0, 12);
+  ul.replaceChildren(...mostrar.map((l) => {
+    const qtd = contarPrecos(l.id);
+    return h('li', { class: 'posto' },
+      h('h3', { text: l.nome }),
+      h('div', { class: 'direita' },
+        h('span', { class: 'pilula neutra', text: km(l.dist) }),
+        qtd ? h('span', { class: 'pilula bom', text: `${qtd} ${qtd === 1 ? 'preço' : 'preços'}` }) : null),
+      h('div', { class: 'meta', text: [TIPOS_LOJA[l.tipo], l.marca && l.marca !== l.nome ? l.marca : '', l.endereco].filter(Boolean).join(' · ') }),
+      h('div', { class: 'acoes' },
+        h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); anotarEm(l); } }, 'Anotar preço'),
+        h('a', { href: linkRota(l), target: '_blank', rel: 'noopener' }, 'Como chegar')));
+  }), filtradas.length > mostrar.length
+    ? h('li', {}, h('button', { class: 'btn-sec', type: 'button', style: 'width:100%', onclick: () => { todasLojas = true; renderizarPerto(); } }, `Mostrar mais ${filtradas.length - mostrar.length}`))
+    : null);
+  if (!$('#mapaMerc').hidden) desenharMapaMerc(filtradas);
+}
+
+function desenharMapaMerc(lojas) {
+  const mapa = mapaEm('mapaMerc', E.local, 14);
+  if (!mapa) return;
+  mapa.camada.clearLayers();
+  for (const l of lojas.slice(0, 300)) {
+    const balao = h('div', {},
+      h('strong', { text: l.nome }), h('br'),
+      h('span', { text: [TIPOS_LOJA[l.tipo], km(l.dist)].join(' · ') }), h('br'),
+      h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); anotarEm(l); } }, 'Anotar preço'), ' · ',
+      h('a', { href: linkRota(l), target: '_blank', rel: 'noopener' }, 'Como chegar'));
+    L.circleMarker([l.lat, l.lng], { radius: 8, color: '#ffffff', weight: 2, fillColor: COR_LOJA[l.tipo] || '#13202b', fillOpacity: 0.95 }).bindPopup(balao).addTo(mapa.camada);
+  }
+  L.marker([E.local.lat, E.local.lng], { icon: pino('#ffd60a', 'você'), zIndexOffset: 1000 }).addTo(mapa.camada);
+}
+
 function renderizarMercados() {
   const sel = $('#precoMercado');
   const atual = sel.value;
-  sel.replaceChildren(...(E.mercados.length ? E.mercados.map((m) => h('option', { value: m.id, text: m.nome })) : [h('option', { value: '', text: 'Cadastre um mercado primeiro' })]));
-  if (atual && E.mercados.some((m) => m.id === atual)) sel.value = atual;
+  const salvos = E.mercados.map((m) => h('option', { value: m.id, text: m.nome }));
+  const proximas = (lojasPerto() || []).filter((l) => !E.mercados.some((m) => m.id === l.id)).slice(0, 200);
+  const opcoes = [];
+  if (salvos.length) opcoes.push(proximas.length ? h('optgroup', { label: 'Onde você já anotou' }, salvos) : salvos);
+  if (proximas.length) opcoes.push(h('optgroup', { label: 'Perto de você' }, proximas.map((l) => h('option', { value: l.id, text: `${l.nome} (${km(l.dist)})` }))));
+  sel.replaceChildren(...(opcoes.length ? opcoes.flat() : [h('option', { value: '', text: 'Defina seu local ou cadastre um mercado' })]));
+  if (atual && [...sel.options].some((o) => o.value === atual)) sel.value = atual;
+  renderizarPerto();
+  if (E.local && !lojasPerto()) atualizarPerto();
 
   const ul = $('#listaMercados');
   const faixa = temExemplo() ? [h('li', {}, faixaExemplo())] : [];
   if (!E.mercados.length) {
     ul.replaceChildren(h('li', { class: 'vazio' },
-      h('p', { text: 'Nenhum mercado ainda. Cadastre os mercados onde você costuma comprar e vá anotando os preços.' }),
+      h('p', { text: 'Você ainda não anotou preço em nenhum lugar. Escolha uma loja ali em cima e anote, ou cadastre uma que não apareceu.' }),
       h('div', { class: 'botoes' },
-        h('button', { class: 'btn', type: 'button', onclick: abrirNovoMercado }, 'Cadastrar mercado'),
+        h('button', { class: 'btn-sec', type: 'button', onclick: abrirNovoMercado }, 'Cadastrar outra loja'),
         h('button', { class: 'btn-sec', type: 'button', onclick: carregarExemplo }, 'Ver um exemplo'))));
   } else {
     ul.replaceChildren(...faixa, ...E.mercados.slice().sort((a, b) => (distMercado(a) ?? 1e9) - (distMercado(b) ?? 1e9)).map((m) => {
@@ -624,7 +782,7 @@ function renderizarComparacao() {
     return;
   }
   if (!E.mercados.length) {
-    blocos.push(h('div', { class: 'vazio' }, h('p', { text: 'Cadastre pelo menos um mercado e anote os preços para comparar.' }),
+    blocos.push(h('div', { class: 'vazio' }, h('p', { text: 'Anote os preços em pelo menos um mercado para comparar. Os mercados perto de você já estão na aba Mercados.' }),
       h('button', { class: 'btn', type: 'button', onclick: () => irPara('mercados') }, 'Ir para Mercados')));
     caixa.replaceChildren(...blocos);
     return;
@@ -863,6 +1021,11 @@ function ligarEventos() {
     const valor = lerNumero($('#precoValor').value);
     if (!mercId) { abrirNovoMercado(); return; }
     if (!Number.isFinite(valor) || valor <= 0) { avisar('Digite o preço, por exemplo 5,99.'); return; }
+    if (!E.mercados.some((m) => m.id === mercId)) {
+      const loja = (lojasPerto() || []).find((l) => l.id === mercId);
+      if (!loja) { avisar('Escolha o mercado de novo.'); return; }
+      garantirMercado(loja);
+    }
     const p = garantirProduto($('#precoProduto').value);
     p.exemplo = false;
     E.precos[p.id + '|' + mercId] = { v: Math.round(valor * 100) / 100, d: hoje() };
@@ -875,6 +1038,12 @@ function ligarEventos() {
     avisar(`${p.nome}: ${reais(valor)} anotado.`);
   });
   $('#btnNovoMercado').addEventListener('click', () => abrirNovoMercado());
+  $('#btnMapaMerc').addEventListener('click', () => {
+    const div = $('#mapaMerc');
+    div.hidden = !div.hidden;
+    $('#btnMapaMerc').textContent = div.hidden ? 'Ver no mapa' : 'Esconder mapa';
+    if (!div.hidden) renderizarPerto();
+  });
   $('#formLista').addEventListener('submit', (ev) => {
     ev.preventDefault();
     const nome = $('#listaProduto').value.trim();

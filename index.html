@@ -54,7 +54,15 @@
 
   <section id="tela-mercados" class="tela" aria-labelledby="t-merc" hidden>
     <h1 id="t-merc" class="titulo">Mercados e preços</h1>
-    <div class="cartao">
+    <div class="cabeca-secao">
+      <h2 class="sub">Perto de você</h2>
+      <button class="btn-sec" type="button" id="btnMapaMerc">Ver no mapa</button>
+    </div>
+    <div id="chipsLojas" class="chips" role="tablist" aria-label="Tipo de loja"></div>
+    <p id="pertoResumo" class="dica"></p>
+    <div id="mapaMerc" class="mapa" hidden></div>
+    <ul id="listaPerto" class="lista-cards"></ul>
+    <div class="cartao" id="cartaoPreco">
       <h2 class="sub">Anotar um preço</h2>
       <form id="formPreco" class="grade-form" autocomplete="off">
         <label>Produto<input id="precoProduto" list="dlProdutos" placeholder="Ex.: Café 500 g" required></label>
@@ -62,10 +70,10 @@
         <label>Preço (R$)<input id="precoValor" type="text" inputmode="decimal" placeholder="0,00" required></label>
         <button class="btn" type="submit">Salvar preço</button>
       </form>
-      <p class="dica">Dica: anote os preços do cupom fiscal ou da prateleira. Quanto mais mercados tiverem o mesmo produto, melhor fica a comparação.</p>
+      <p class="dica">Dica: anote os preços do cupom fiscal ou da prateleira. Quanto mais mercados tiverem o mesmo produto, melhor fica a comparação. Não achou a loja? Use "+ Mercado" lá embaixo.</p>
     </div>
     <div class="cabeca-secao">
-      <h2 class="sub">Seus mercados</h2>
+      <h2 class="sub">Onde você já anotou</h2>
       <button class="btn-sec" type="button" id="btnNovoMercado">+ Mercado</button>
     </div>
     <ul id="listaMercados" class="lista-cards"></ul>
