@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pechincha</title>
+<meta name="description" content="Compara preço de mercado e de combustível perto de você e calcula a economia de verdade, já descontando a ida e a volta.">
+<meta name="theme-color" content="#13202b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topo">
+  <div class="marca"><span class="marca-tag">R$</span>Pechincha</div>
+  <button id="btnLocal" class="local" type="button">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>
+    <span id="localNome">Definir local</span>
+  </button>
+</header>
+
+<main id="app">
+  <section id="tela-combustivel" class="tela" aria-labelledby="t-comb">
+    <h1 id="t-comb" class="titulo">Combustível</h1>
+    <div class="chips" id="chipsComb" role="tablist" aria-label="Tipo de combustível"></div>
+    <div class="linha-form">
+      <label for="litros">Vou abastecer</label>
+      <div class="campo-unidade"><input id="litros" type="number" inputmode="decimal" min="1" max="500" step="1" value="40"><span>litros</span></div>
+    </div>
+    <div id="combResumo"></div>
+    <div class="barra-acoes">
+      <button class="btn-sec" type="button" id="btnMapaComb">Ver no mapa</button>
+      <span class="fonte" id="combFonte"></span>
+    </div>
+    <div id="mapaComb" class="mapa" hidden></div>
+    <ol id="listaPostos" class="lista-cards"></ol>
+  </section>
+
+  <section id="tela-lista" class="tela" aria-labelledby="t-lista" hidden>
+    <h1 id="t-lista" class="titulo">Lista de compras</h1>
+    <form id="formLista" class="form-linha" autocomplete="off">
+      <input id="listaProduto" list="dlProdutos" placeholder="Produto (ex.: Arroz 5 kg)" aria-label="Produto" required>
+      <input id="listaQtd" type="number" inputmode="decimal" min="0.1" step="0.1" value="1" aria-label="Quantidade" class="qtd">
+      <button class="btn" type="submit">Pôr</button>
+    </form>
+    <ul id="itensLista" class="itens"></ul>
+    <div id="comparacao"></div>
+  </section>
+
+  <section id="tela-mercados" class="tela" aria-labelledby="t-merc" hidden>
+    <h1 id="t-merc" class="titulo">Mercados e preços</h1>
+    <div class="cartao">
+      <h2 class="sub">Anotar um preço</h2>
+      <form id="formPreco" class="grade-form" autocomplete="off">
+        <label>Produto<input id="precoProduto" list="dlProdutos" placeholder="Ex.: Café 500 g" required></label>
+        <label>Mercado<select id="precoMercado" required></select></label>
+        <label>Preço (R$)<input id="precoValor" type="text" inputmode="decimal" placeholder="0,00" required></label>
+        <button class="btn" type="submit">Salvar preço</button>
+      </form>
+      <p class="dica">Dica: anote os preços do cupom fiscal ou da prateleira. Quanto mais mercados tiverem o mesmo produto, melhor fica a comparação.</p>
+    </div>
+    <div class="cabeca-secao">
+      <h2 class="sub">Seus mercados</h2>
+      <button class="btn-sec" type="button" id="btnNovoMercado">+ Mercado</button>
+    </div>
+    <ul id="listaMercados" class="lista-cards"></ul>
+    <h2 class="sub">Tabela de preços</h2>
+    <div id="tabelaPrecos" class="tabela-rolagem"></div>
+  </section>
+
+  <section id="tela-ajustes" class="tela" aria-labelledby="t-aj" hidden>
+    <h1 id="t-aj" class="titulo">Ajustes</h1>
+    <div class="cartao">
+      <h2 class="sub">Onde você está</h2>
+      <p id="ajLocal" class="dica"></p>
+      <div class="botoes">
+        <button class="btn" type="button" id="btnGps">Usar meu GPS</button>
+        <button class="btn-sec" type="button" id="btnBuscarLocal">Digitar endereço</button>
+      </div>
+      <form id="formBuscaLocal" class="form-linha" hidden>
+        <input id="buscaLocal" placeholder="Rua, número, cidade" aria-label="Endereço">
+        <button class="btn" type="submit">Buscar</button>
+      </form>
+      <ul id="resultadosLocal" class="resultados"></ul>
+    </div>
+    <div class="cartao">
+      <h2 class="sub">Seu carro</h2>
+      <div class="grade-form">
+        <label>Faz quantos km por litro?<input id="consumo" type="number" inputmode="decimal" min="1" max="60" step="0.1"></label>
+        <label>Usa qual combustível?<select id="combCarro">
+          <option value="gasolina">Gasolina</option>
+          <option value="etanol">Etanol</option>
+          <option value="diesel_s10">Diesel S10</option>
+          <option value="gnv">GNV</option>
+        </select></label>
+        <label>Preço do combustível para a conta (R$)<input id="precoComb" type="text" inputmode="decimal" placeholder="automático"></label>
+      </div>
+      <p class="dica" id="dicaPrecoComb"></p>
+      <label class="check"><input type="checkbox" id="semCarro"> Vou a pé, de bike ou de ônibus (não conta gasto de ida e volta)</label>
+    </div>
+    <div class="cartao">
+      <h2 class="sub">Seus dados</h2>
+      <p class="dica">Tudo fica só neste celular. Para passar os preços para outra pessoa, salve o arquivo e mande para ela abrir aqui.</p>
+      <div class="botoes">
+        <button class="btn-sec" type="button" id="btnExportar">Salvar arquivo</button>
+        <label class="btn-sec arquivo">Abrir arquivo<input type="file" id="importar" accept="application/json,.json"></label>
+      </div>
+      <div class="botoes">
+        <button class="btn-perigo" type="button" id="btnApagar">Apagar tudo</button>
+      </div>
+      <div id="confirmaApagar" class="confirma" hidden>
+        <p>Apagar mercados, preços e lista? Não dá para desfazer.</p>
+        <div class="botoes"><button class="btn-perigo" type="button" id="btnApagarSim">Apagar</button><button class="btn-sec" type="button" id="btnApagarNao">Cancelar</button></div>
+      </div>
+    </div>
+    <div class="cartao sobre">
+      <h2 class="sub">De onde vêm os números</h2>
+      <p>Combustível: levantamento semanal de preços da ANP (Agência Nacional do Petróleo), atualizado toda semana. A ANP pesquisa uma amostra de postos em cerca de 400 cidades, então pode faltar o posto da sua rua.</p>
+      <p>Mercado: os preços que você e quem compartilha com você anotam.</p>
+      <p>Distância: em linha reta vezes 1,3, que é perto do caminho real pelas ruas. Mapa: © colaboradores do OpenStreetMap.</p>
+    </div>
+  </section>
+</main>
+
+<nav class="abas" aria-label="Telas">
+  <button type="button" data-tela="combustivel" class="ativa">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h8a1 1 0 0 1 1 1v7h1a2 2 0 0 1 2 2v4a1 1 0 0 0 2 0V9.4l-2.7-2.7 1.4-1.4 3 3c.2.2.3.4.3.7V17a3 3 0 0 1-6 0v-4h-1v8H4V4a1 1 0 0 1 1-1Zm1 2v5h6V5H6Z"/></svg>
+    Combustível
+  </button>
+  <button type="button" data-tela="lista">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h14l-1.6 8.1a2 2 0 0 1-2 1.6H9.2l.4 2.3H19v2H8l-2.5-14H3V2h3.3L7 4Zm.4 2 1.4 5.7h8.6L18.6 6H7.4ZM9 21.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm8 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z"/></svg>
+    Lista
+  </button>
+  <button type="button" data-tela="mercados">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5 4.5 4h15L21 9.5a3 3 0 0 1-3 3 3 3 0 0 1-3-3 3 3 0 0 1-3 3 3 3 0 0 1-3-3 3 3 0 0 1-3 3 3 3 0 0 1-3-3ZM5 14h2v5h10v-5h2v7H5v-7Z"/></svg>
+    Mercados
+  </button>
+  <button type="button" data-tela="ajustes">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h10v2H3V6Zm14 0h4v2h-4v2h-2V4h2v2ZM3 16h4v2H3v-2Zm8 0h10v2H11v2H9v-6h2v2Zm-8-5h12v2H3v-2Zm16 0h2v2h-2v2h-2V9h2v2Z"/></svg>
+    Ajustes
+  </button>
+</nav>
+
+<div id="painel" class="painel" hidden role="dialog" aria-modal="true" aria-labelledby="painelTitulo">
+  <div class="painel-caixa">
+    <div class="painel-topo"><h2 id="painelTitulo" class="sub"></h2><button type="button" class="fechar" id="painelFechar" aria-label="Fechar">×</button></div>
+    <div id="painelCorpo"></div>
+  </div>
+</div>
+<div id="aviso" class="aviso" role="status" aria-live="polite" hidden></div>
+<datalist id="dlProdutos"></datalist>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="app.js"></script>
+</body>
+</html>

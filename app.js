@@ -1,0 +1,920 @@
+'use strict';
+
+const CHAVE = 'pechincha:v1';
+const FATOR_RUA = 1.3;
+const RAIO_POSTOS_KM = 25;
+const COMBUSTIVEIS = [
+  { id: 'gasolina', nome: 'Gasolina', unidade: 'litros' },
+  { id: 'etanol', nome: 'Etanol', unidade: 'litros' },
+  { id: 'aditivada', nome: 'Gasolina aditivada', unidade: 'litros' },
+  { id: 'diesel_s10', nome: 'Diesel S10', unidade: 'litros' },
+  { id: 'diesel', nome: 'Diesel S500', unidade: 'litros' },
+  { id: 'gnv', nome: 'GNV', unidade: 'm³' },
+  { id: 'glp', nome: 'Gás de cozinha', unidade: 'botijões' },
+];
+const ESTADOS = {
+  AC: 'Acre', AL: 'Alagoas', AP: 'Amapá', AM: 'Amazonas', BA: 'Bahia', CE: 'Ceará', DF: 'Distrito Federal',
+  ES: 'Espírito Santo', GO: 'Goiás', MA: 'Maranhão', MT: 'Mato Grosso', MS: 'Mato Grosso do Sul', MG: 'Minas Gerais',
+  PA: 'Pará', PB: 'Paraíba', PR: 'Paraná', PE: 'Pernambuco', PI: 'Piauí', RJ: 'Rio de Janeiro', RN: 'Rio Grande do Norte',
+  RS: 'Rio Grande do Sul', RO: 'Rondônia', RR: 'Roraima', SC: 'Santa Catarina', SP: 'São Paulo', SE: 'Sergipe', TO: 'Tocantins',
+};
+
+const $ = (sel) => document.querySelector(sel);
+
+function h(tag, attrs, ...filhos) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'text') el.textContent = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const f of filhos.flat()) {
+    if (f === null || f === undefined || f === false) continue;
+    el.append(f instanceof Node ? f : document.createTextNode(String(f)));
+  }
+  return el;
+}
+
+const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+const reais = (v) => moeda.format(v);
+const km = (v) => (v < 10 ? v.toFixed(1).replace('.', ',') : Math.round(v)) + ' km';
+
+function lerNumero(texto) {
+  if (typeof texto === 'number') return texto;
+  const limpo = String(texto || '').replace(/[^\d,.-]/g, '');
+  const n = limpo.includes(',') ? parseFloat(limpo.replace(/\./g, '').replace(',', '.')) : parseFloat(limpo);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function semAcento(t) {
+  return String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function distanciaKm(a, b) {
+  const r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r;
+  const dLng = (b.lng - a.lng) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(x));
+}
+
+function hoje() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function diasDesde(iso) {
+  return Math.floor((Date.now() - new Date(iso + 'T12:00:00').getTime()) / 86400000);
+}
+
+function dataCurta(iso) {
+  if (!iso) return '';
+  const [a, m, d] = iso.split('-');
+  return `${d}/${m}${a === String(new Date().getFullYear()) ? '' : '/' + a.slice(2)}`;
+}
+
+function precoTag(valor, classe) {
+  const [inteiro, centavos] = valor.toFixed(2).split('.');
+  return h('span', { class: 'preco-tag ' + (classe || '') }, h('small', { text: 'R$' }), inteiro + ',', h('sup', { text: centavos }));
+}
+
+function uid() {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
+let avisoTimer;
+function avisar(texto) {
+  const el = $('#aviso');
+  el.textContent = texto;
+  el.hidden = false;
+  clearTimeout(avisoTimer);
+  avisoTimer = setTimeout(() => { el.hidden = true; }, 3200);
+}
+
+function estadoInicial() {
+  return {
+    local: null,
+    carro: { consumo: 10, comb: 'gasolina', precoComb: null, semCarro: false },
+    combEscolhido: 'gasolina',
+    litros: 40,
+    mercados: [],
+    produtos: [],
+    precos: {},
+    lista: [],
+    geo: {},
+    tela: 'combustivel',
+  };
+}
+
+let E = estadoInicial();
+try {
+  const salvo = JSON.parse(localStorage.getItem(CHAVE) || 'null');
+  if (salvo && typeof salvo === 'object') E = Object.assign(estadoInicial(), salvo);
+} catch (_) { /* sem armazenamento: segue com o estado vazio */ }
+
+function salvar() {
+  try { localStorage.setItem(CHAVE, JSON.stringify(E)); } catch (_) { avisar('Não deu para salvar neste navegador.'); }
+}
+
+const nominatim = (() => {
+  let fila = Promise.resolve();
+  let ultima = 0;
+  function pedir(caminho, params) {
+    const url = 'https://nominatim.openstreetmap.org/' + caminho + '?' + new URLSearchParams({ format: 'jsonv2', 'accept-language': 'pt-BR', ...params });
+    const vez = fila.then(async () => {
+      const espera = 1100 - (Date.now() - ultima);
+      if (espera > 0) await new Promise((r) => setTimeout(r, espera));
+      ultima = Date.now();
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error('mapa ' + resp.status);
+      return resp.json();
+    });
+    fila = vez.catch(() => {});
+    return vez;
+  }
+  return {
+    buscar: (q) => pedir('search', { q, countrycodes: 'br', limit: 5, addressdetails: 1 }),
+    estruturado: (p) => pedir('search', { ...p, countrycodes: 'br', limit: 1 }),
+    reverso: (lat, lng) => pedir('reverse', { lat, lon: lng, zoom: 18, addressdetails: 1 }),
+  };
+})();
+
+function localDeEndereco(lat, lng, end, rotulo) {
+  const a = end || {};
+  const cidade = a.city || a.town || a.village || a.municipality || a.city_district || '';
+  const iso = a['ISO3166-2-lvl4'] || '';
+  const uf = iso.startsWith('BR-') ? iso.slice(3) : '';
+  const rua = [a.road, a.house_number].filter(Boolean).join(', ');
+  return { lat: +lat, lng: +lng, cidade, uf, cep: String(a.postcode || '').replace(/\D/g, ''), nome: rotulo || [rua || a.suburb, cidade].filter(Boolean).join(' · ') || 'Local escolhido' };
+}
+
+function definirLocal(local) {
+  E.local = local;
+  salvar();
+  mostrarLocal();
+  postosCarregados = null;
+  renderizarTudo();
+  avisar('Local definido: ' + (local.cidade || local.nome));
+}
+
+function mostrarLocal() {
+  $('#localNome').textContent = E.local ? (E.local.cidade || E.local.nome) : 'Definir local';
+  $('#ajLocal').textContent = E.local
+    ? `Agora: ${E.local.nome}${E.local.uf ? ' (' + E.local.uf + ')' : ''}. As distâncias saem daqui.`
+    : 'Ainda não sei onde você está. Use o GPS ou digite um endereço.';
+}
+
+function pegarGps() {
+  return new Promise((ok, falha) => {
+    if (!navigator.geolocation) return falha(new Error('Este navegador não tem GPS.'));
+    navigator.geolocation.getCurrentPosition(
+      (p) => ok({ lat: p.coords.latitude, lng: p.coords.longitude }),
+      (e) => falha(new Error(e.code === 1 ? 'Você não deixou usar a localização. Libere nas configurações do navegador ou digite o endereço.' : 'Não consegui pegar o GPS. Tente de novo ou digite o endereço.')),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 },
+    );
+  });
+}
+
+async function usarGps() {
+  avisar('Procurando você no mapa...');
+  try {
+    const p = await pegarGps();
+    let local = { lat: p.lat, lng: p.lng, cidade: '', uf: '', nome: 'Minha localização' };
+    try {
+      const r = await nominatim.reverso(p.lat, p.lng);
+      local = localDeEndereco(p.lat, p.lng, r.address);
+    } catch (_) { /* sem nome da rua, mas a posição serve */ }
+    if (!local.uf) Object.assign(local, await cidadeMaisPerto(local));
+    definirLocal(local);
+  } catch (e) {
+    avisar(e.message);
+  }
+}
+
+async function cidadeMaisPerto(ponto) {
+  try {
+    const indice = await carregarIndice();
+    let melhor = null;
+    for (const [uf, cidades] of Object.entries(indice.centros || {})) {
+      for (const [cidade, c] of Object.entries(cidades)) {
+        const d = distanciaKm(ponto, { lat: c[0], lng: c[1] });
+        if (!melhor || d < melhor.d) melhor = { d, uf, cidade };
+      }
+    }
+    if (melhor && melhor.d < 60) {
+      const nome = melhor.d < 15 ? melhor.cidade : 'Perto de ' + melhor.cidade;
+      return { uf: melhor.uf, cidade: melhor.d < 15 ? melhor.cidade : '', nome };
+    }
+  } catch (_) { /* sem o índice da ANP */ }
+  return {};
+}
+
+let anpIndice = null;
+const anpUf = {};
+let postosCarregados = null;
+
+async function carregarIndice() {
+  if (!anpIndice) {
+    const r = await fetch('data/combustivel/index.json');
+    anpIndice = await r.json();
+  }
+  return anpIndice;
+}
+
+async function carregarUf(uf) {
+  if (!anpUf[uf]) {
+    const r = await fetch(`data/combustivel/${uf}.json`);
+    if (!r.ok) throw new Error('sem dados');
+    anpUf[uf] = await r.json();
+  }
+  return anpUf[uf];
+}
+
+function posDoPosto(p) {
+  const g = E.geo[p.id] || p.g;
+  if (!g) return null;
+  return { lat: g[0], lng: g[1], aprox: g[2] === 0 };
+}
+
+async function postosPerto() {
+  if (!E.local || !E.local.uf) return { postos: [], nota: E.local ? 'Não reconheci o estado deste local. Tente o GPS ou outro endereço.' : '' };
+  const indice = await carregarIndice();
+  let lista;
+  try { lista = await carregarUf(E.local.uf); } catch (_) { return { postos: [], nota: 'A ANP não tem dados deste estado nesta semana.' }; }
+  const cidadeN = semAcento(E.local.cidade);
+  const daCidade = lista.filter((p) => semAcento(p.cidade) === cidadeN);
+  const perto = [];
+  for (const p of lista) {
+    const pos = posDoPosto(p);
+    const mesmaCidade = semAcento(p.cidade) === cidadeN;
+    const dist = pos ? distanciaKm(E.local, pos) * FATOR_RUA : null;
+    if (mesmaCidade || (dist !== null && dist <= RAIO_POSTOS_KM)) perto.push({ ...p, pos, dist });
+  }
+  let nota = '';
+  if (!daCidade.length) {
+    nota = `A ANP não pesquisou postos em ${E.local.cidade || 'sua cidade'} nesta semana. Mostrando os mais perto.`;
+    if (!perto.length) {
+      const comDist = lista.map((p) => ({ ...p, pos: posDoPosto(p) })).filter((p) => p.pos)
+        .map((p) => ({ ...p, dist: distanciaKm(E.local, p.pos) * FATOR_RUA })).sort((a, b) => a.dist - b.dist).slice(0, 15);
+      perto.push(...comDist);
+    }
+  }
+  geocodificarFaltando(perto.filter((p) => !p.pos));
+  return { postos: perto, nota, periodo: indice.periodo };
+}
+
+let geocodificando = false;
+async function geocodificarFaltando(postos) {
+  if (geocodificando || !postos.length) return;
+  geocodificando = true;
+  const ordem = postos.slice().sort((a, b) => Math.abs(+a.cep - +(E.local.cep || 0)) - Math.abs(+b.cep - +(E.local.cep || 0))).slice(0, 30);
+  for (const p of ordem) {
+    if (E.geo[p.id]) continue;
+    try {
+      let r = await nominatim.estruturado({ street: p.end, city: p.cidade, state: ESTADOS[E.local.uf] || '' });
+      if (!r.length && p.cep) r = await nominatim.estruturado({ postalcode: p.cep.slice(0, 5) + '-' + p.cep.slice(5), city: p.cidade });
+      if (r.length) {
+        const pos = { lat: +r[0].lat, lng: +r[0].lon };
+        if (distanciaKm(E.local, pos) < 80) {
+          E.geo[p.id] = [pos.lat, pos.lng];
+          salvar();
+          if (E.tela === 'combustivel') renderizarCombustivel(true);
+        }
+      }
+    } catch (_) { break; }
+  }
+  geocodificando = false;
+}
+
+function precoCombustivelConta(postos) {
+  const manual = lerNumero(E.carro.precoComb);
+  if (Number.isFinite(manual) && manual > 0) return { valor: manual, origem: 'o preço que você digitou' };
+  const precos = (postos || []).map((p) => p.p[E.carro.comb]).filter(Boolean).sort((a, b) => a - b);
+  if (precos.length) return { valor: precos[Math.floor(precos.length / 2)], origem: 'o preço do meio dos postos perto de você (ANP)' };
+  return { valor: 6.5, origem: 'um valor padrão (defina seu local para usar o preço da sua região)' };
+}
+
+function custoViagem(distIda, precoComb) {
+  if (E.carro.semCarro || distIda === null || distIda === undefined) return 0;
+  const consumo = Math.max(1, +E.carro.consumo || 10);
+  return (distIda * 2 / consumo) * precoComb;
+}
+
+function linkRota(pos) {
+  return `https://www.google.com/maps/dir/?api=1&destination=${pos.lat.toFixed(6)},${pos.lng.toFixed(6)}`;
+}
+
+let mapas = {};
+function mapaEm(id, centro, zoom) {
+  if (typeof L === 'undefined') return null;
+  if (mapas[id]) { mapas[id].invalidateSize(); return mapas[id]; }
+  const m = L.map(id, { zoomControl: true, attributionControl: true }).setView([centro.lat, centro.lng], zoom || 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(m);
+  m.camada = L.layerGroup().addTo(m);
+  mapas[id] = m;
+  return m;
+}
+
+function pino(cor, texto) {
+  return L.divIcon({
+    className: '',
+    html: `<div style="background:${cor};color:#13202b;font:800 13px/1 'Barlow Condensed',sans-serif;padding:4px 6px;border-radius:6px;border:2px solid #13202b;white-space:nowrap;transform:translate(-50%,-100%);display:inline-block">${texto}</div>`,
+    iconSize: [0, 0],
+  });
+}
+
+function desenharChips() {
+  const caixa = $('#chipsComb');
+  caixa.replaceChildren(...COMBUSTIVEIS.map((c) => h('button', {
+    type: 'button', role: 'tab', 'aria-selected': String(c.id === E.combEscolhido),
+    onclick: () => { E.combEscolhido = c.id; E.litros = c.id === 'glp' ? 1 : (E.litros > 5 ? E.litros : 40); salvar(); desenharChips(); renderizarCombustivel(); },
+  }, c.nome)));
+  const c = COMBUSTIVEIS.find((x) => x.id === E.combEscolhido);
+  $('#litros').value = E.litros;
+  $('#litros').nextElementSibling.textContent = c.unidade;
+}
+
+async function renderizarCombustivel(silencioso) {
+  const lista = $('#listaPostos');
+  const resumo = $('#combResumo');
+  if (!E.local) {
+    resumo.replaceChildren(h('div', { class: 'vazio' },
+      h('p', { text: 'Para achar os postos mais baratos perto de você, eu preciso saber onde você está.' }),
+      h('div', { class: 'botoes' },
+        h('button', { class: 'btn', type: 'button', onclick: usarGps }, 'Usar meu GPS'),
+        h('button', { class: 'btn-sec', type: 'button', onclick: () => irPara('ajustes', true) }, 'Digitar endereço'))));
+    lista.replaceChildren();
+    $('#combFonte').textContent = '';
+    return;
+  }
+  if (!silencioso) lista.replaceChildren(h('li', { class: 'carregando', text: 'Carregando preços da ANP...' }));
+  if (!postosCarregados) postosCarregados = await postosPerto();
+  const { postos, nota, periodo } = postosCarregados;
+  for (const p of postos) {
+    if (!p.pos) {
+      p.pos = posDoPosto(p);
+      if (p.pos) p.dist = distanciaKm(E.local, p.pos) * FATOR_RUA;
+    }
+  }
+  const comb = E.combEscolhido;
+  const qtd = Math.max(0.1, lerNumero(E.litros) || 1);
+  const precoConta = precoCombustivelConta(postos).valor;
+  const comPreco = postos.filter((p) => p.p[comb]).map((p) => {
+    const viagem = custoViagem(p.dist, precoConta);
+    return { ...p, preco: p.p[comb], viagem, total: p.p[comb] * qtd + viagem };
+  });
+  $('#combFonte').textContent = periodo ? `ANP, semana ${periodo.toLowerCase()}` : '';
+  if (!comPreco.length) {
+    resumo.replaceChildren(h('div', { class: 'vazio' }, h('p', { text: nota || 'Nenhum posto perto de você tem preço deste combustível nesta semana.' })));
+    lista.replaceChildren();
+    return;
+  }
+  const localizados = comPreco.filter((p) => p.dist !== null && p.dist !== undefined);
+  const maisPerto = localizados.slice().sort((a, b) => a.dist - b.dist)[0];
+  const ordenados = comPreco.slice().sort((a, b) => {
+    const ta = a.dist === null || a.dist === undefined ? Infinity : a.total;
+    const tb = b.dist === null || b.dist === undefined ? Infinity : b.total;
+    return ta - tb || a.preco - b.preco;
+  });
+  const melhor = localizados.length ? ordenados[0] : null;
+
+  const blocos = [];
+  if (nota) blocos.push(h('p', { class: 'dica', text: nota }));
+  if (melhor && maisPerto) {
+    const economia = maisPerto.total - melhor.total;
+    const unidade = COMBUSTIVEIS.find((c) => c.id === comb).unidade;
+    blocos.push(h('div', { class: 'destaque' },
+      h('span', { class: 'rotulo', text: melhor === maisPerto ? 'O mais perto já é o melhor' : 'Melhor opção' }),
+      h('span', { class: 'valor', text: melhor.nome }),
+      h('p', { text: `${reais(melhor.preco)} por ${unidade === 'litros' ? 'litro' : unidade === 'm³' ? 'm³' : 'botijão'} · ${km(melhor.dist)} até lá` }),
+      economia > 0.01
+        ? h('p', {}, h('b', { text: `Economia real: ${reais(economia)}` }), ` em ${qtd} ${unidade}, já descontando ${reais(melhor.viagem)} de ida e volta. No mais perto (${maisPerto.nome}) sairia ${reais(maisPerto.total)}.`)
+        : h('p', { text: `Ir mais longe não compensa: o desconto não paga a ida e a volta.` })));
+  }
+  const semLocal = comPreco.length - localizados.length;
+  if (semLocal) {
+    blocos.push(h('p', { class: 'dica', text: `${semLocal} de ${comPreco.length} postos ainda não estão no mapa, então a conta só usa os outros ${localizados.length}. Estou procurando o endereço deles; a lista se atualiza sozinha.` }));
+  }
+  resumo.replaceChildren(...blocos);
+
+  lista.replaceChildren(...ordenados.slice(0, 60).map((p) => {
+    const semPos = p.dist === null || p.dist === undefined;
+    const economia = maisPerto && !semPos ? maisPerto.total - p.total : null;
+    let pilula;
+    if (semPos) pilula = h('span', { class: 'pilula neutra', text: 'achando no mapa...' });
+    else if (p === maisPerto) pilula = h('span', { class: 'pilula neutra', text: 'o mais perto' });
+    else if (Math.abs(economia) <= 0.01) pilula = h('span', { class: 'pilula neutra', text: 'mesmo custo' });
+    else if (economia > 0.01) pilula = h('span', { class: 'pilula bom', text: `economiza ${reais(economia)}` });
+    else if (p.preco < maisPerto.preco) pilula = h('span', { class: 'pilula ruim', text: 'mais barato, mas não compensa' });
+    else pilula = h('span', { class: 'pilula ruim', text: `gasta ${reais(-economia)} a mais` });
+    const metaPartes = [p.bandeira, p.bairro, semPos ? null : (p.pos.aprox ? '~' : '') + km(p.dist)].filter(Boolean);
+    return h('li', { class: 'posto' + (p === melhor ? ' vencedor' : '') },
+      h('h3', { text: p.nome }),
+      h('div', { class: 'direita' }, precoTag(p.preco), pilula),
+      h('div', { class: 'meta', text: metaPartes.join(' · ') }),
+      h('div', { class: 'meta', text: `${p.end} · pesquisado em ${dataCurta(p.data)}` + (!semPos && !E.carro.semCarro ? ` · ida e volta ${reais(p.viagem)}` : '') }),
+      !semPos ? h('div', { class: 'acoes' }, h('a', { href: linkRota(p.pos), target: '_blank', rel: 'noopener' }, 'Como chegar')) : null);
+  }));
+
+  if (!$('#mapaComb').hidden) desenharMapaComb(ordenados.filter((p) => p.pos), melhor);
+  ultimoComb = { ordenados, melhor };
+}
+
+let ultimoComb = null;
+function desenharMapaComb(postos, melhor) {
+  const m = mapaEm('mapaComb', E.local, 13);
+  if (!m) return;
+  m.camada.clearLayers();
+  L.circleMarker([E.local.lat, E.local.lng], { radius: 8, color: '#13202b', fillColor: '#3b82f6', fillOpacity: 1, weight: 3 }).addTo(m.camada).bindPopup('Você');
+  const pontos = [[E.local.lat, E.local.lng]];
+  for (const p of postos.slice(0, 40)) {
+    const cor = p === melhor ? '#ffd60a' : '#ffffff';
+    L.marker([p.pos.lat, p.pos.lng], { icon: pino(cor, p.preco.toFixed(2).replace('.', ',')) })
+      .addTo(m.camada).bindPopup(`${escapar(p.nome)}<br>${reais(p.preco)} · ${km(p.dist)}`);
+    pontos.push([p.pos.lat, p.pos.lng]);
+  }
+  if (pontos.length > 1) m.fitBounds(pontos, { padding: [30, 30], maxZoom: 15 });
+}
+
+function escapar(t) {
+  return String(t).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function acharProduto(nome) {
+  const n = semAcento(nome);
+  return E.produtos.find((p) => semAcento(p.nome) === n);
+}
+
+function garantirProduto(nome) {
+  const limpo = String(nome).trim().replace(/\s+/g, ' ');
+  let p = acharProduto(limpo);
+  if (!p) { p = { id: uid(), nome: limpo }; E.produtos.push(p); }
+  return p;
+}
+
+function preco(prodId, mercId) {
+  return E.precos[prodId + '|' + mercId] || null;
+}
+
+function atualizarDatalist() {
+  $('#dlProdutos').replaceChildren(...E.produtos.slice().sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map((p) => h('option', { value: p.nome })));
+}
+
+function distMercado(m) {
+  if (!E.local || !Number.isFinite(m.lat)) return null;
+  return distanciaKm(E.local, m) * FATOR_RUA;
+}
+
+function renderizarMercados() {
+  const sel = $('#precoMercado');
+  const atual = sel.value;
+  sel.replaceChildren(...(E.mercados.length ? E.mercados.map((m) => h('option', { value: m.id, text: m.nome })) : [h('option', { value: '', text: 'Cadastre um mercado primeiro' })]));
+  if (atual && E.mercados.some((m) => m.id === atual)) sel.value = atual;
+
+  const ul = $('#listaMercados');
+  const faixa = temExemplo() ? [h('li', {}, faixaExemplo())] : [];
+  if (!E.mercados.length) {
+    ul.replaceChildren(h('li', { class: 'vazio' },
+      h('p', { text: 'Nenhum mercado ainda. Cadastre os mercados onde você costuma comprar e vá anotando os preços.' }),
+      h('div', { class: 'botoes' },
+        h('button', { class: 'btn', type: 'button', onclick: abrirNovoMercado }, 'Cadastrar mercado'),
+        h('button', { class: 'btn-sec', type: 'button', onclick: carregarExemplo }, 'Ver um exemplo'))));
+  } else {
+    ul.replaceChildren(...faixa, ...E.mercados.slice().sort((a, b) => (distMercado(a) ?? 1e9) - (distMercado(b) ?? 1e9)).map((m) => {
+      const d = distMercado(m);
+      const qtd = Object.keys(E.precos).filter((k) => k.endsWith('|' + m.id)).length;
+      return h('li', { class: 'posto' },
+        h('h3', { text: m.nome }),
+        h('div', { class: 'direita' }, h('span', { class: 'pilula neutra', text: `${qtd} ${qtd === 1 ? 'preço' : 'preços'}` })),
+        h('div', { class: 'meta', text: [m.endereco, d !== null ? km(d) : 'sem local no mapa'].filter(Boolean).join(' · ') }),
+        h('div', { class: 'acoes' },
+          Number.isFinite(m.lat) ? h('a', { href: linkRota(m), target: '_blank', rel: 'noopener' }, 'Como chegar') : null,
+          h('a', { href: '#', onclick: (ev) => { ev.preventDefault(); abrirNovoMercado(m); } }, 'Editar')));
+    }));
+  }
+  renderizarTabela();
+  atualizarDatalist();
+}
+
+function renderizarTabela() {
+  const caixa = $('#tabelaPrecos');
+  const produtos = E.produtos.filter((p) => E.mercados.some((m) => preco(p.id, m.id)));
+  if (!produtos.length || !E.mercados.length) {
+    caixa.replaceChildren(h('p', { class: 'dica', style: 'padding:12px', text: 'Os preços que você anotar aparecem aqui, lado a lado.' }));
+    return;
+  }
+  const mercados = E.mercados;
+  const thead = h('thead', {}, h('tr', {}, h('th', { text: 'Produto' }), ...mercados.map((m) => h('th', { text: m.nome })), h('th', { text: '' })));
+  const tbody = h('tbody', {}, ...produtos.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).map((p) => {
+    const valores = mercados.map((m) => preco(p.id, m.id));
+    const menor = Math.min(...valores.filter(Boolean).map((v) => v.v));
+    return h('tr', {},
+      h('td', { text: p.nome }),
+      ...valores.map((v) => v
+        ? h('td', { class: v.v === menor && valores.filter(Boolean).length > 1 ? 'menor' : '' }, reais(v.v), diasDesde(v.d) > 30 ? h('span', { class: 'velho', text: `de ${dataCurta(v.d)}` }) : null)
+        : h('td', { text: '—' })),
+      h('td', {}, h('button', { class: 'remover', type: 'button', 'aria-label': 'Apagar ' + p.nome, title: 'Apagar produto', onclick: () => apagarProduto(p.id) }, '×')));
+  }));
+  caixa.replaceChildren(h('table', {}, thead, tbody));
+}
+
+function apagarProduto(id) {
+  E.produtos = E.produtos.filter((p) => p.id !== id);
+  for (const k of Object.keys(E.precos)) if (k.startsWith(id + '|')) delete E.precos[k];
+  E.lista = E.lista.filter((i) => i.produtoId !== id);
+  salvar();
+  renderizarTudo();
+}
+
+function abrirPainel(titulo, corpo) {
+  $('#painelTitulo').textContent = titulo;
+  $('#painelCorpo').replaceChildren(corpo);
+  $('#painel').hidden = false;
+}
+
+function fecharPainel() {
+  $('#painel').hidden = true;
+  if (mapas.mapaMercado) { mapas.mapaMercado.remove(); delete mapas.mapaMercado; }
+}
+
+function abrirNovoMercado(existente) {
+  const m = existente && existente.id ? existente : null;
+  let pos = m && Number.isFinite(m.lat) ? { lat: m.lat, lng: m.lng } : null;
+  const nome = h('input', { id: 'mercNome', placeholder: 'Ex.: Atacadão da Av. Brasil', value: m ? m.nome : '' });
+  const endereco = h('input', { id: 'mercEnd', placeholder: 'Endereço ou bairro (opcional)', value: m ? m.endereco || '' : '' });
+  const status = h('p', { class: 'dica', text: pos ? 'Local marcado no mapa.' : 'Marque onde fica: toque no mapa, use o GPS se estiver lá, ou busque o endereço.' });
+  const resultados = h('ul', { class: 'resultados' });
+  const mapaDiv = h('div', { id: 'mapaMercado', class: 'mapa alto' });
+  let marcador = null;
+  function marcar(p, texto) {
+    pos = p;
+    const mapa = mapas.mapaMercado;
+    if (mapa) {
+      if (marcador) marcador.setLatLng([p.lat, p.lng]); else marcador = L.marker([p.lat, p.lng], { icon: pino('#ffd60a', 'aqui') }).addTo(mapa);
+      mapa.setView([p.lat, p.lng], Math.max(mapa.getZoom(), 16));
+    }
+    status.textContent = texto || 'Local marcado no mapa.';
+  }
+  const corpo = h('div', { class: 'tela', style: 'padding:0' },
+    h('div', { class: 'grade-form' }, h('label', {}, 'Nome do mercado', nome), h('label', {}, 'Endereço', endereco)),
+    h('div', { class: 'botoes' },
+      h('button', { class: 'btn-sec btn-mini', type: 'button', onclick: async () => {
+        try { const p = await pegarGps(); marcar(p, 'Marquei onde você está agora.'); } catch (e) { avisar(e.message); }
+      } }, 'Estou no mercado (GPS)'),
+      h('button', { class: 'btn-sec btn-mini', type: 'button', onclick: async () => {
+        const q = [nome.value, endereco.value, E.local && E.local.cidade].filter(Boolean).join(', ');
+        if (!q.trim()) { avisar('Digite o nome ou o endereço primeiro.'); return; }
+        resultados.replaceChildren(h('li', { class: 'carregando', text: 'Buscando...' }));
+        try {
+          let r = await nominatim.buscar(q);
+          if (!r.length && endereco.value) r = await nominatim.buscar([endereco.value, E.local && E.local.cidade].filter(Boolean).join(', '));
+          resultados.replaceChildren(...(r.length ? r.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => { marcar({ lat: +x.lat, lng: +x.lon }); resultados.replaceChildren(); } }, x.display_name))) : [h('li', { class: 'dica', text: 'Não achei. Toque no mapa onde fica o mercado.' })]));
+        } catch (_) { resultados.replaceChildren(h('li', { class: 'dica', text: 'A busca de endereço não respondeu. Toque no mapa onde fica o mercado.' })); }
+      } }, 'Buscar endereço')),
+    resultados, mapaDiv, status,
+    h('div', { class: 'botoes' },
+      h('button', { class: 'btn', type: 'button', onclick: () => {
+        if (!nome.value.trim()) { avisar('Dê um nome para o mercado.'); nome.focus(); return; }
+        const dados = { nome: nome.value.trim(), endereco: endereco.value.trim(), lat: pos ? pos.lat : null, lng: pos ? pos.lng : null };
+        if (m) Object.assign(m, dados); else E.mercados.push({ id: uid(), ...dados });
+        salvar(); fecharPainel(); renderizarTudo(); avisar(m ? 'Mercado atualizado.' : 'Mercado cadastrado.');
+      } }, 'Salvar mercado'),
+      m ? h('button', { class: 'btn-perigo', type: 'button', onclick: () => {
+        E.mercados = E.mercados.filter((x) => x.id !== m.id);
+        for (const k of Object.keys(E.precos)) if (k.endsWith('|' + m.id)) delete E.precos[k];
+        salvar(); fecharPainel(); renderizarTudo(); avisar('Mercado apagado.');
+      } }, 'Apagar mercado') : null));
+  abrirPainel(m ? 'Editar mercado' : 'Novo mercado', corpo);
+  const centro = pos || E.local || { lat: -15.78, lng: -47.93 };
+  setTimeout(() => {
+    const mapa = mapaEm('mapaMercado', centro, pos || E.local ? 15 : 4);
+    if (!mapa) { mapaDiv.replaceWith(h('p', { class: 'dica', text: 'O mapa não carregou. Use o GPS ou a busca.' })); return; }
+    if (pos) marcar(pos, status.textContent);
+    mapa.on('click', (ev) => marcar({ lat: ev.latlng.lat, lng: ev.latlng.lng }, 'Marquei onde você tocou.'));
+  }, 50);
+  nome.focus();
+}
+
+function renderizarLista() {
+  const ul = $('#itensLista');
+  ul.replaceChildren(...E.lista.map((item) => {
+    const p = E.produtos.find((x) => x.id === item.produtoId);
+    if (!p) return null;
+    const qtd = h('input', { class: 'qtd-item', type: 'number', inputmode: 'decimal', min: '0.1', step: '0.1', value: item.qtd, 'aria-label': 'Quantidade de ' + p.nome });
+    qtd.addEventListener('change', () => { item.qtd = Math.max(0.1, lerNumero(qtd.value) || 1); salvar(); renderizarComparacao(); });
+    return h('li', {}, h('span', { class: 'nome', text: p.nome }), qtd,
+      h('button', { class: 'remover', type: 'button', 'aria-label': 'Tirar ' + p.nome + ' da lista', onclick: () => { E.lista = E.lista.filter((i) => i !== item); salvar(); renderizarLista(); } }, '×'));
+  }));
+  renderizarComparacao();
+}
+
+function renderizarComparacao() {
+  const caixa = $('#comparacao');
+  const blocos = [];
+  if (temExemplo()) blocos.push(faixaExemplo());
+  if (!E.lista.length) {
+    blocos.push(h('div', { class: 'vazio' },
+      h('p', { text: 'Monte sua lista e eu digo em qual mercado ela sai mais barata, já contando o gasto de ida e volta.' }),
+      !E.mercados.length ? h('button', { class: 'btn-sec', type: 'button', onclick: carregarExemplo }, 'Ver um exemplo') : null));
+    caixa.replaceChildren(...blocos);
+    return;
+  }
+  if (!E.mercados.length) {
+    blocos.push(h('div', { class: 'vazio' }, h('p', { text: 'Cadastre pelo menos um mercado e anote os preços para comparar.' }),
+      h('button', { class: 'btn', type: 'button', onclick: () => irPara('mercados') }, 'Ir para Mercados')));
+    caixa.replaceChildren(...blocos);
+    return;
+  }
+  const precoComb = precoCombustivelConta(postosCarregados && postosCarregados.postos).valor;
+  const resultados = E.mercados.map((m) => {
+    let total = 0;
+    const faltam = [];
+    for (const item of E.lista) {
+      const v = preco(item.produtoId, m.id);
+      if (v) total += v.v * item.qtd; else faltam.push(item);
+    }
+    const dist = distMercado(m);
+    const viagem = custoViagem(dist, precoComb);
+    return { m, total, faltam, dist, viagem, real: total + viagem };
+  });
+  const completos = resultados.filter((r) => !r.faltam.length).sort((a, b) => a.real - b.real);
+
+  const porItem = new Map();
+  for (const item of E.lista) {
+    let melhor = null;
+    for (const m of E.mercados) {
+      const v = preco(item.produtoId, m.id);
+      if (v && (!melhor || v.v < melhor.v)) melhor = { v: v.v, m };
+    }
+    if (melhor) porItem.set(item, melhor);
+  }
+  const semPreco = E.lista.filter((i) => !porItem.has(i));
+  const mercadosDivididos = [...new Set([...porItem.values()].map((x) => x.m))];
+  const totalDividido = [...porItem.entries()].reduce((s, [item, x]) => s + x.v * item.qtd, 0);
+  const viagemDividida = viagemVarios(mercadosDivididos, precoComb);
+
+  if (completos.length) {
+    const melhor = completos[0];
+    const maisPerto = completos.slice().sort((a, b) => (a.dist ?? 1e9) - (b.dist ?? 1e9))[0];
+    const pior = completos[completos.length - 1];
+    const comparado = maisPerto !== melhor ? maisPerto : pior;
+    const economia = comparado.real - melhor.real;
+    blocos.push(h('div', { class: 'destaque' },
+      h('span', { class: 'rotulo', text: 'Compre tudo em' }),
+      h('span', { class: 'valor', text: melhor.m.nome }),
+      h('p', { text: `${reais(melhor.total)} de compras${melhor.viagem ? ` + ${reais(melhor.viagem)} de ida e volta` : ''} = ${reais(melhor.real)}` }),
+      completos.length > 1 && economia > 0.01
+        ? h('p', {}, h('b', { text: `Economia real: ${reais(economia)}` }), ` em relação ao ${comparado === maisPerto ? 'mais perto' : 'mais caro'} (${comparado.m.nome}).`)
+        : null));
+    if (mercadosDivididos.length > 1 && !semPreco.length) {
+      const realDividido = totalDividido + viagemDividida;
+      const ganho = melhor.real - realDividido;
+      blocos.push(h('p', { class: 'dica' }, ganho > 0.5
+        ? `Dividindo a compra entre ${mercadosDivididos.map((m) => m.nome).join(' e ')} sairia ${reais(realDividido)} (com ${reais(viagemDividida)} de deslocamento): mais ${reais(ganho)} de economia.`
+        : `Dividir a compra entre ${mercadosDivididos.length} mercados não compensa: o deslocamento come a diferença.`));
+    }
+  } else {
+    blocos.push(h('div', { class: 'vazio' }, h('p', { text: 'Nenhum mercado tem preço de todos os itens ainda. Veja abaixo o que falta anotar.' })));
+  }
+  if (semPreco.length) {
+    blocos.push(h('p', { class: 'dica', text: 'Sem preço em nenhum mercado: ' + semPreco.map((i) => (E.produtos.find((p) => p.id === i.produtoId) || {}).nome).join(', ') + '.' }));
+  }
+
+  blocos.push(h('div', { class: 'comp' }, ...resultados.sort((a, b) => (a.faltam.length - b.faltam.length) || (a.real - b.real)).map((r) => h('div', { class: 'mercado-linha' },
+    h('div', { class: 'topo-linha' }, h('h3', { text: r.m.nome }), r.faltam.length ? h('span', { class: 'pilula ruim', text: `faltam ${r.faltam.length}` }) : precoTag(r.real, 'medio')),
+    h('div', { class: 'contas' },
+      h('span', { text: 'Compras' + (r.faltam.length ? ' (só o que tem preço)' : '') }), h('b', { text: reais(r.total) }),
+      h('span', { text: r.dist !== null ? `Ida e volta (${km(r.dist)} cada lado)` : 'Ida e volta' }),
+      h('b', { text: E.carro.semCarro ? 'não conta' : r.dist !== null ? reais(r.viagem) : 'sem local no mapa' })),
+    r.faltam.length ? h('p', { class: 'dica', text: 'Falta: ' + r.faltam.map((i) => (E.produtos.find((p) => p.id === i.produtoId) || {}).nome).join(', ') }) : null))));
+  caixa.replaceChildren(...blocos);
+}
+
+function viagemVarios(mercados, precoComb) {
+  if (E.carro.semCarro || !E.local) return 0;
+  const pontos = mercados.filter((m) => Number.isFinite(m.lat));
+  if (!pontos.length) return 0;
+  let atual = E.local;
+  let totalKm = 0;
+  const resta = pontos.slice();
+  while (resta.length) {
+    resta.sort((a, b) => distanciaKm(atual, a) - distanciaKm(atual, b));
+    const prox = resta.shift();
+    totalKm += distanciaKm(atual, prox) * FATOR_RUA;
+    atual = prox;
+  }
+  totalKm += distanciaKm(atual, E.local) * FATOR_RUA;
+  return totalKm / Math.max(1, +E.carro.consumo || 10) * precoComb;
+}
+
+function temExemplo() {
+  return E.mercados.some((m) => m.exemplo);
+}
+
+function faixaExemplo() {
+  return h('div', { class: 'faixa-exemplo' }, h('span', { text: 'Você está vendo dados de exemplo, com preços inventados.' }),
+    h('button', { class: 'btn-sec btn-mini', type: 'button', onclick: apagarExemplo }, 'Apagar exemplo'));
+}
+
+function carregarExemplo() {
+  const base = E.local || { lat: -23.5505, lng: -46.6333 };
+  const mercados = [
+    { id: 'ex-a', nome: 'Mercado Exemplo A', endereco: 'exemplo, 1 km', lat: base.lat + 0.007, lng: base.lng + 0.004, exemplo: true },
+    { id: 'ex-b', nome: 'Atacarejo Exemplo B', endereco: 'exemplo, 4 km', lat: base.lat - 0.02, lng: base.lng + 0.022, exemplo: true },
+    { id: 'ex-c', nome: 'Supermercado Exemplo C', endereco: 'exemplo, 2 km', lat: base.lat + 0.004, lng: base.lng - 0.013, exemplo: true },
+  ];
+  const tabela = [
+    ['Arroz 5 kg', 27.9, 23.49, 25.9], ['Feijão carioca 1 kg', 8.49, 6.99, 7.79], ['Óleo de soja 900 ml', 7.99, 6.89, 7.49],
+    ['Café 500 g', 24.9, 21.9, 22.49], ['Leite integral 1 L', 5.49, 4.79, 5.19], ['Açúcar 2 kg', 9.9, 8.29, 8.99],
+    ['Detergente 500 ml', 2.79, 2.19, 2.49], ['Papel higiênico 12 rolos', 21.9, 18.9, null],
+  ];
+  for (const m of mercados) if (!E.mercados.some((x) => x.id === m.id)) E.mercados.push(m);
+  const data = hoje();
+  for (const [nome, ...valores] of tabela) {
+    const p = garantirProduto(nome);
+    p.exemplo = p.exemplo || !E.lista.some((i) => i.produtoId === p.id);
+    valores.forEach((v, i) => { if (v) E.precos[p.id + '|' + mercados[i].id] = { v, d: data }; });
+    if (['Arroz 5 kg', 'Feijão carioca 1 kg', 'Café 500 g', 'Leite integral 1 L', 'Óleo de soja 900 ml'].includes(nome) && !E.lista.some((i) => i.produtoId === p.id)) {
+      E.lista.push({ produtoId: p.id, qtd: nome.startsWith('Leite') ? 6 : 1, exemplo: true });
+    }
+  }
+  salvar();
+  renderizarTudo();
+  avisar('Exemplo carregado. Os preços são inventados.');
+}
+
+function apagarExemplo() {
+  const ids = new Set(E.mercados.filter((m) => m.exemplo).map((m) => m.id));
+  E.mercados = E.mercados.filter((m) => !m.exemplo);
+  for (const k of Object.keys(E.precos)) if (ids.has(k.split('|')[1])) delete E.precos[k];
+  E.lista = E.lista.filter((i) => !i.exemplo);
+  const usados = new Set(Object.keys(E.precos).map((k) => k.split('|')[0]).concat(E.lista.map((i) => i.produtoId)));
+  E.produtos = E.produtos.filter((p) => !p.exemplo || usados.has(p.id));
+  salvar();
+  renderizarTudo();
+  avisar('Exemplo apagado.');
+}
+
+function renderizarAjustes() {
+  mostrarLocal();
+  $('#consumo').value = E.carro.consumo;
+  $('#combCarro').value = E.carro.comb;
+  $('#precoComb').value = E.carro.precoComb ? String(E.carro.precoComb).replace('.', ',') : '';
+  $('#semCarro').checked = !!E.carro.semCarro;
+  const auto = precoCombustivelConta(postosCarregados && postosCarregados.postos);
+  $('#dicaPrecoComb').textContent = `Para a conta da ida e volta estou usando ${reais(auto.valor)} por litro: ${auto.origem}.`;
+}
+
+function renderizarTudo() {
+  mostrarLocal();
+  desenharChips();
+  if (E.tela === 'combustivel') renderizarCombustivel();
+  renderizarMercados();
+  renderizarLista();
+  renderizarAjustes();
+}
+
+function irPara(tela, focarBusca) {
+  E.tela = tela;
+  salvar();
+  for (const s of document.querySelectorAll('.tela')) s.hidden = s.id !== 'tela-' + tela;
+  for (const b of document.querySelectorAll('.abas button')) b.classList.toggle('ativa', b.dataset.tela === tela);
+  window.scrollTo(0, 0);
+  if (tela === 'combustivel') renderizarCombustivel();
+  if (tela === 'ajustes') renderizarAjustes();
+  if (tela === 'lista') renderizarLista();
+  if (tela === 'mercados') renderizarMercados();
+  if (focarBusca) { $('#formBuscaLocal').hidden = false; $('#buscaLocal').focus(); }
+}
+
+function exportar() {
+  const dados = { app: 'pechincha', versao: 1, exportado: new Date().toISOString(), mercados: E.mercados, produtos: E.produtos, precos: E.precos, lista: E.lista };
+  const blob = new Blob([JSON.stringify(dados, null, 1)], { type: 'application/json' });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `pechincha-${hoje()}.json` });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+async function importar(arquivo) {
+  try {
+    const dados = JSON.parse(await arquivo.text());
+    if (!dados || dados.app !== 'pechincha') throw new Error();
+    const mapaProd = {};
+    for (const p of dados.produtos || []) {
+      if (!p || typeof p.nome !== 'string') continue;
+      mapaProd[p.id] = garantirProduto(p.nome).id;
+    }
+    let novosMerc = 0;
+    for (const m of dados.mercados || []) {
+      if (!m || typeof m.nome !== 'string' || E.mercados.some((x) => x.id === m.id)) continue;
+      E.mercados.push({ id: String(m.id), nome: m.nome.slice(0, 80), endereco: String(m.endereco || '').slice(0, 120), lat: Number.isFinite(m.lat) ? m.lat : null, lng: Number.isFinite(m.lng) ? m.lng : null });
+      novosMerc++;
+    }
+    let novosPrecos = 0;
+    for (const [k, v] of Object.entries(dados.precos || {})) {
+      const [pid, mid] = k.split('|');
+      if (!mapaProd[pid] || !E.mercados.some((m) => m.id === mid) || !v || !Number.isFinite(v.v) || !/^\d{4}-\d{2}-\d{2}$/.test(v.d)) continue;
+      const chave = mapaProd[pid] + '|' + mid;
+      if (!E.precos[chave] || E.precos[chave].d < v.d) { E.precos[chave] = { v: v.v, d: v.d }; novosPrecos++; }
+    }
+    salvar();
+    renderizarTudo();
+    avisar(`Pronto: ${novosMerc} mercados e ${novosPrecos} preços novos.`);
+  } catch (_) {
+    avisar('Esse arquivo não é um backup do Pechincha.');
+  }
+}
+
+function ligarEventos() {
+  for (const b of document.querySelectorAll('.abas button')) b.addEventListener('click', () => irPara(b.dataset.tela));
+  $('#btnLocal').addEventListener('click', () => irPara('ajustes'));
+  $('#btnGps').addEventListener('click', usarGps);
+  $('#btnBuscarLocal').addEventListener('click', () => { $('#formBuscaLocal').hidden = false; $('#buscaLocal').focus(); });
+  $('#formBuscaLocal').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const q = $('#buscaLocal').value.trim();
+    if (!q) return;
+    const ul = $('#resultadosLocal');
+    ul.replaceChildren(h('li', { class: 'carregando', text: 'Buscando...' }));
+    try {
+      const r = await nominatim.buscar(q);
+      ul.replaceChildren(...(r.length ? r.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => {
+        ul.replaceChildren(); $('#formBuscaLocal').hidden = true; definirLocal(localDeEndereco(x.lat, x.lon, x.address));
+      } }, x.display_name))) : [h('li', { class: 'dica', text: 'Não achei esse endereço. Tente com a cidade junto.' })]));
+    } catch (_) {
+      ul.replaceChildren(h('li', { class: 'dica', text: 'A busca de endereço não respondeu agora. Tente de novo daqui a pouco ou use o GPS.' }));
+    }
+  });
+  $('#litros').addEventListener('input', () => { E.litros = lerNumero($('#litros').value) || 1; salvar(); renderizarCombustivel(true); });
+  $('#btnMapaComb').addEventListener('click', () => {
+    const div = $('#mapaComb');
+    div.hidden = !div.hidden;
+    $('#btnMapaComb').textContent = div.hidden ? 'Ver no mapa' : 'Esconder mapa';
+    if (!div.hidden && E.local && ultimoComb) desenharMapaComb(ultimoComb.ordenados.filter((p) => p.pos), ultimoComb.melhor);
+  });
+  $('#formPreco').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const mercId = $('#precoMercado').value;
+    const valor = lerNumero($('#precoValor').value);
+    if (!mercId) { abrirNovoMercado(); return; }
+    if (!Number.isFinite(valor) || valor <= 0) { avisar('Digite o preço, por exemplo 5,99.'); return; }
+    const p = garantirProduto($('#precoProduto').value);
+    p.exemplo = false;
+    E.precos[p.id + '|' + mercId] = { v: Math.round(valor * 100) / 100, d: hoje() };
+    salvar();
+    $('#precoProduto').value = '';
+    $('#precoValor').value = '';
+    $('#precoProduto').focus();
+    renderizarMercados();
+    renderizarComparacao();
+    avisar(`${p.nome}: ${reais(valor)} anotado.`);
+  });
+  $('#btnNovoMercado').addEventListener('click', () => abrirNovoMercado());
+  $('#formLista').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const nome = $('#listaProduto').value.trim();
+    if (!nome) return;
+    const p = garantirProduto(nome);
+    p.exemplo = false;
+    const qtd = Math.max(0.1, lerNumero($('#listaQtd').value) || 1);
+    const ja = E.lista.find((i) => i.produtoId === p.id);
+    if (ja) ja.qtd = qtd; else E.lista.push({ produtoId: p.id, qtd });
+    salvar();
+    $('#listaProduto').value = '';
+    $('#listaQtd').value = 1;
+    $('#listaProduto').focus();
+    atualizarDatalist();
+    renderizarLista();
+  });
+  $('#consumo').addEventListener('change', () => { E.carro.consumo = Math.max(1, lerNumero($('#consumo').value) || 10); salvar(); renderizarAjustes(); });
+  $('#combCarro').addEventListener('change', () => { E.carro.comb = $('#combCarro').value; salvar(); renderizarAjustes(); });
+  $('#precoComb').addEventListener('change', () => { const v = lerNumero($('#precoComb').value); E.carro.precoComb = Number.isFinite(v) && v > 0 ? v : null; salvar(); renderizarAjustes(); });
+  $('#semCarro').addEventListener('change', () => { E.carro.semCarro = $('#semCarro').checked; salvar(); });
+  $('#btnExportar').addEventListener('click', exportar);
+  $('#importar').addEventListener('change', (ev) => { const f = ev.target.files[0]; if (f) importar(f); ev.target.value = ''; });
+  $('#btnApagar').addEventListener('click', () => { $('#confirmaApagar').hidden = false; });
+  $('#btnApagarNao').addEventListener('click', () => { $('#confirmaApagar').hidden = true; });
+  $('#btnApagarSim').addEventListener('click', () => {
+    const local = E.local; const carro = E.carro;
+    E = estadoInicial(); E.local = local; E.carro = carro; E.tela = 'ajustes';
+    salvar(); $('#confirmaApagar').hidden = true; renderizarTudo(); avisar('Tudo apagado.');
+  });
+  $('#painelFechar').addEventListener('click', fecharPainel);
+  $('#painel').addEventListener('click', (ev) => { if (ev.target.id === 'painel') fecharPainel(); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('#painel').hidden) fecharPainel(); });
+}
+
+ligarEventos();
+mostrarLocal();
+desenharChips();
+atualizarDatalist();
+irPara(E.tela || 'combustivel');
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
