@@ -203,3 +203,25 @@ td .velho { color: var(--alerta); font-size: 11px; display: block; }
   .posto, .mercado-linha { animation: entra .25s ease both; }
   @keyframes entra { from { transform: translateY(4px); } to { transform: none; } }
 }
+
+.botao-nota {
+  display: flex; align-items: center; gap: 14px; width: 100%; text-align: left; cursor: pointer;
+  background: var(--etiqueta); color: var(--etiqueta-tinta); border: 0; border-radius: var(--raio); padding: 14px 16px; box-shadow: var(--sombra);
+}
+.botao-nota svg { width: 38px; height: 38px; flex: none; fill: currentColor; }
+.botao-nota strong { display: block; font: 800 22px/1.1 var(--f-preco); text-transform: uppercase; letter-spacing: .5px; }
+.botao-nota small { display: block; font-size: 13.5px; margin-top: 2px; }
+.camera { position: relative; background: #000; border-radius: var(--raio); overflow: hidden; aspect-ratio: 1; max-height: 52vh; width: 100%; }
+.camera video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.camera .mira { position: absolute; inset: 18%; border: 3px solid var(--etiqueta); border-radius: 14px; box-shadow: 0 0 0 999px rgba(0,0,0,.35); pointer-events: none; }
+.itens-nota { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.itens-nota li { background: var(--superficie); border: 1px solid var(--linha); border-radius: 8px; padding: 8px 10px; }
+.itens-nota label { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: start; cursor: pointer; }
+.itens-nota input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--tinta); }
+.itens-nota .nome { font-weight: 600; font-size: 14.5px; line-height: 1.25; }
+.itens-nota .valor { font: 800 18px/1 var(--f-preco); color: var(--preco); white-space: nowrap; }
+.itens-nota .detalhe { grid-column: 2 / span 2; color: var(--tinta-suave); font-size: 12.5px; }
+.resumo-nota { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
+.resumo-nota strong { font-size: 16px; }
+.rodape-painel { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom, 0px)); margin-bottom: calc(-16px - env(safe-area-inset-bottom, 0px)); background: var(--fundo); padding: 10px 0 calc(16px + env(safe-area-inset-bottom, 0px)); display: flex; gap: 8px; flex-wrap: wrap; box-shadow: 0 -8px 12px -8px rgba(0,0,0,.18); }
+.rodape-painel .btn { flex: 1; }

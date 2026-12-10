@@ -3,6 +3,9 @@
 const CHAVE = 'pechincha:v1';
 const FATOR_RUA = 1.3;
 const RAIO_POSTOS_KM = 25;
+let NFCE_API = '';
+try { NFCE_API = localStorage.getItem('pechincha:api') || NFCE_API; } catch (_) { /* sem armazenamento */ }
+const JSQR = { src: 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js', sri: 'sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx' };
 const COMBUSTIVEIS = [
   { id: 'gasolina', nome: 'Gasolina', unidade: 'litros' },
   { id: 'etanol', nome: 'Etanol', unidade: 'litros' },
@@ -696,6 +699,7 @@ function abrirPainel(titulo, corpo) {
 
 function fecharPainel() {
   $('#painel').hidden = true;
+  pararCamera();
   if (mapas.mapaMercado) { mapas.mapaMercado.remove(); delete mapas.mapaMercado; }
 }
 
@@ -755,6 +759,275 @@ function abrirNovoMercado(existente) {
     mapa.on('click', (ev) => marcar({ lat: ev.latlng.lat, lng: ev.latlng.lng }, 'Marquei onde você tocou.'));
   }, 50);
   nome.focus();
+}
+
+const UF_CODIGO = { 11: 'RO', 12: 'AC', 13: 'AM', 14: 'RR', 15: 'PA', 16: 'AP', 17: 'TO', 21: 'MA', 22: 'PI', 23: 'CE', 24: 'RN', 25: 'PB', 26: 'PE', 27: 'AL', 28: 'SE', 29: 'BA', 31: 'MG', 32: 'ES', 33: 'RJ', 35: 'SP', 41: 'PR', 42: 'SC', 43: 'RS', 50: 'MS', 51: 'MT', 52: 'GO', 53: 'DF' };
+const PALAVRAS_VAZIAS = new Set(['ltda', 'sa', 's', 'a', 'me', 'epp', 'eireli', 'cia', 'de', 'da', 'do', 'das', 'dos', 'e', 'comercio', 'comercial', 'alimentos', 'industria', 'distribuidora', 'filial', 'mercado', 'mercados', 'supermercado', 'supermercados', 'atacadista', 'atacado', 'varejo', 'loja', 'lojas', 'brasil']);
+let cameraAtual = null;
+
+function pararCamera() {
+  if (cameraAtual) {
+    cameraAtual.ativo = false;
+    if (cameraAtual.stream) for (const t of cameraAtual.stream.getTracks()) t.stop();
+    cameraAtual = null;
+  }
+}
+
+function palavras(t) {
+  return semAcento(String(t || '')).toLowerCase().replace(/(\d+)\s*(kg|g|ml|l|un)\b/g, '$1$2').split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+function parecidos(a, b) {
+  const x = new Set(palavras(a));
+  const y = new Set(palavras(b));
+  if (!x.size || !y.size) return 0;
+  let comum = 0;
+  for (const p of x) if (y.has(p)) comum++;
+  return comum / (x.size + y.size - comum);
+}
+
+function nomeBonito(t) {
+  const pequenas = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'com', 'sem', 'em']);
+  return String(t || '').toLowerCase()
+    .replace(/(\d+(?:[.,]\d+)?)\s*(kg|g|gr|ml|l|lt|un)\b/g, (_, n, u) => `${n} ${{ gr: 'g', lt: 'L', l: 'L', un: 'un' }[u] || u}`)
+    .split(' ').map((w, i) => (i > 0 && pequenas.has(w)) || /^\d/.test(w) || ['g', 'kg', 'ml', 'L', 'un'].includes(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ').replace(/\s+/g, ' ').trim();
+}
+
+function enderecoBonito(t) {
+  return nomeBonito(t).replace(/,\s*([a-z]{2})$/i, (_, uf) => ', ' + uf.toUpperCase());
+}
+
+function nomeDoItem(item) {
+  let nome = nomeBonito(item.nome);
+  const un = String(item.un || '').toUpperCase();
+  if (un === 'KG' && !/\d\s*(kg|g)\b/i.test(nome)) nome += ' (kg)';
+  return nome;
+}
+
+function produtoParecido(nome) {
+  let melhor = null;
+  for (const p of E.produtos) {
+    const nota = parecidos(nome, p.nome);
+    if (nota >= 0.7 && (!melhor || nota > melhor.nota)) melhor = { p, nota };
+  }
+  return melhor && melhor.p;
+}
+
+function carregarJsQR() {
+  if (window.jsQR) return Promise.resolve(window.jsQR);
+  return new Promise((ok, falha) => {
+    const sc = h('script', { src: JSQR.src, integrity: JSQR.sri, crossorigin: 'anonymous' });
+    sc.onload = () => ok(window.jsQR);
+    sc.onerror = () => falha(new Error('Não carreguei o leitor de QR Code. Confira a internet.'));
+    document.head.append(sc);
+  });
+}
+
+async function lerQrDeImagem(fonte, largura, altura) {
+  if ('BarcodeDetector' in window) {
+    try {
+      const achados = await new window.BarcodeDetector({ formats: ['qr_code'] }).detect(fonte);
+      if (achados.length) return achados[0].rawValue;
+    } catch (_) { /* cai pro jsQR */ }
+  }
+  const jsQR = await carregarJsQR();
+  const escala = Math.min(1, 1000 / Math.max(largura, altura));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(largura * escala);
+  canvas.height = Math.round(altura * escala);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(fonte, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const r = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+  return r ? r.data : null;
+}
+
+function abrirLeitorNota() {
+  const video = h('video', { playsinline: true, muted: true, autoplay: true });
+  const status = h('p', { class: 'dica', text: 'Abrindo a câmera...' });
+  const foto = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
+  const campoLink = h('input', { type: 'url', placeholder: 'Ou cole aqui o link da nota', 'aria-label': 'Link da nota' });
+  foto.addEventListener('change', async () => {
+    const arq = foto.files && foto.files[0];
+    if (!arq) return;
+    status.textContent = 'Procurando o QR Code na foto...';
+    try {
+      const bmp = await createImageBitmap(arq);
+      const texto = await lerQrDeImagem(bmp, bmp.width, bmp.height);
+      if (texto) processarNota(texto); else status.textContent = 'Não achei o QR Code nessa foto. Tente de mais perto e com luz.';
+    } catch (_) { status.textContent = 'Não consegui abrir essa foto.'; }
+  });
+  const corpo = h('div', { class: 'tela', style: 'padding:0' },
+    h('div', { class: 'camera' }, video, h('div', { class: 'mira' })),
+    status,
+    h('div', { class: 'botoes' },
+      h('button', { class: 'btn-sec', type: 'button', onclick: () => foto.click() }, 'Tirar foto do QR'), foto),
+    h('form', { class: 'form-linha', onsubmit: (ev) => { ev.preventDefault(); if (campoLink.value.trim()) processarNota(campoLink.value.trim()); } },
+      campoLink, h('button', { class: 'btn', type: 'submit' }, 'Ler')),
+    h('p', { class: 'dica', text: 'Funciona com o cupom fiscal (NFC-e) de SP, RS, PE e dos estados que usam o sistema da Sefaz-RS. Em MG e no PR o site da Receita pede verificação humana, então lá não dá pra ler sozinho.' }));
+  abrirPainel('Ler nota fiscal', corpo);
+  ligarCamera(video, status);
+}
+
+async function ligarCamera(video, status) {
+  pararCamera();
+  const sessao = { ativo: true, stream: null };
+  cameraAtual = sessao;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    status.textContent = 'Este navegador não abre a câmera aqui. Use "Tirar foto do QR".';
+    return;
+  }
+  try {
+    sessao.stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (_) {
+    status.textContent = 'Não tenho permissão pra usar a câmera. Libere nas configurações do navegador ou use "Tirar foto do QR".';
+    return;
+  }
+  if (!sessao.ativo) { for (const t of sessao.stream.getTracks()) t.stop(); return; }
+  video.srcObject = sessao.stream;
+  try { await video.play(); } catch (_) { /* alguns navegadores tocam sozinhos */ }
+  status.textContent = 'Aponte pro QR Code do cupom (fica no pé da nota).';
+  const procurar = async () => {
+    if (!sessao.ativo) return;
+    if (video.readyState >= 2 && video.videoWidth) {
+      try {
+        const texto = await lerQrDeImagem(video, video.videoWidth, video.videoHeight);
+        if (texto && sessao.ativo) { if (navigator.vibrate) navigator.vibrate(80); processarNota(texto); return; }
+      } catch (e) { status.textContent = e.message; }
+    }
+    setTimeout(procurar, 250);
+  };
+  procurar();
+}
+
+function chaveDaNota(texto) {
+  try {
+    const u = new URL(texto.trim());
+    if (!/^https?:$/.test(u.protocol) || !u.hostname.endsWith('.gov.br')) return null;
+    const p = u.searchParams.get('p') || u.searchParams.get('chNFe') || '';
+    const chave = p.split('|')[0].replace(/\D/g, '');
+    return chave.length === 44 ? { chave, link: u.toString() } : null;
+  } catch (_) { return null; }
+}
+
+async function processarNota(texto) {
+  pararCamera();
+  const achada = chaveDaNota(texto);
+  if (!achada) {
+    abrirPainel('Ler nota fiscal', h('div', { class: 'tela', style: 'padding:0' },
+      h('p', { text: 'Esse QR Code não é de nota fiscal de consumidor (NFC-e). O certo fica no pé do cupom do mercado.' }),
+      h('button', { class: 'btn', type: 'button', onclick: abrirLeitorNota }, 'Tentar de novo')));
+    return;
+  }
+  const uf = UF_CODIGO[achada.chave.slice(0, 2)] || '';
+  const avisoFalha = (msg) => abrirPainel('Ler nota fiscal', h('div', { class: 'tela', style: 'padding:0' },
+    h('p', { text: msg }),
+    h('div', { class: 'botoes' },
+      h('a', { class: 'btn-sec', href: achada.link, target: '_blank', rel: 'noopener' }, 'Ver a nota no site da Receita'),
+      h('button', { class: 'btn', type: 'button', onclick: abrirLeitorNota }, 'Ler outra'))));
+  if (!NFCE_API) { avisoFalha('O leitor de notas ainda está sendo ligado. Enquanto isso, anote os preços à mão.'); return; }
+  abrirPainel('Ler nota fiscal', h('div', { class: 'tela', style: 'padding:0' }, h('p', { class: 'carregando', text: `Lendo a nota no site da Receita${uf ? ' (' + uf + ')' : ''}...` })));
+  let r;
+  try {
+    const resp = await fetch(NFCE_API + '?url=' + encodeURIComponent(achada.link), { signal: AbortSignal.timeout(40000) });
+    r = await resp.json();
+  } catch (_) {
+    avisoFalha('Não consegui falar com o site da Receita agora. Tente de novo daqui a pouco.');
+    return;
+  }
+  if (!r.ok) {
+    const motivos = {
+      captcha: `O site da Receita de ${uf || 'seu estado'} pede verificação humana (captcha), então não dá pra ler a nota sozinho. Anote os preços à mão.`,
+      bloqueio: `O site da Receita de ${uf || 'seu estado'} bloqueia leitura automática. Anote os preços à mão.`,
+      formato: `Ainda não sei ler as notas de ${uf || 'seu estado'}. Anote os preços à mão.`,
+      sefaz_fora: 'O site da Receita não respondeu. Tente de novo daqui a pouco.',
+    };
+    avisoFalha(motivos[r.erro] || 'A Receita não devolveu essa nota. Notas muito antigas ou recém-emitidas às vezes não aparecem.');
+    return;
+  }
+  abrirRevisaoNota({ ...r, uf, link: achada.link });
+}
+
+function lojasParaNota(nota) {
+  const opcoes = [];
+  const porCnpj = nota.loja.cnpj && E.mercados.find((m) => m.cnpj === nota.loja.cnpj);
+  if (porCnpj) opcoes.push({ id: porCnpj.id, nome: porCnpj.nome, nota: 2 });
+  const filtrar = (t) => palavras(t).filter((p) => !PALAVRAS_VAZIAS.has(p) && p.length > 1);
+  const alvo = new Set(filtrar(nota.loja.nome));
+  const candidatos = E.mercados.filter((m) => m !== porCnpj).map((m) => ({ id: m.id, nome: m.nome, dist: distMercado(m) }))
+    .concat((lojasPerto() || []).filter((l) => !E.mercados.some((m) => m.id === l.id)).map((l) => ({ id: l.id, nome: l.nome, dist: l.dist, loja: l })));
+  for (const c of candidatos) {
+    const ps = filtrar(c.nome);
+    c.nota = ps.length ? ps.filter((p) => alvo.has(p)).length / ps.length : 0;
+  }
+  const parecidas = candidatos.filter((c) => c.nota > 0).sort((a, b) => b.nota - a.nota || (a.dist ?? 1e9) - (b.dist ?? 1e9));
+  const pertoMesmo = candidatos.filter((c) => c.nota === 0 && c.dist !== null && c.dist !== undefined && c.dist < 3).sort((a, b) => a.dist - b.dist).slice(0, 25);
+  return opcoes.concat(parecidas.slice(0, 8), pertoMesmo);
+}
+
+function abrirRevisaoNota(nota) {
+  const opcoes = lojasParaNota(nota);
+  const novaNome = nomeBonito(nota.loja.nome).replace(/\s+(Ltda|S\/?a|Me|Epp|Eireli)\.?$/i, '');
+  const sel = h('select', { 'aria-label': 'Loja da nota' },
+    opcoes.map((o) => h('option', { value: o.id, text: o.dist != null ? `${o.nome} (${km(o.dist)})` : o.nome })),
+    h('option', { value: '__nova', text: `Nova loja: ${novaNome}` }));
+  if (!opcoes.length || opcoes[0].nota === 0) sel.value = '__nova';
+  const linhas = nota.itens.map((item) => {
+    const nome = nomeDoItem(item);
+    const igual = produtoParecido(nome);
+    const caixa = h('input', { type: 'checkbox', checked: true });
+    const qtd = item.qtd != null ? `${String(item.qtd).replace('.', ',')} ${String(item.un || '').toLowerCase()}` : '';
+    return { item, nome: igual ? igual.nome : nome, caixa, li: h('li', {}, h('label', {},
+      caixa,
+      h('span', { class: 'nome', text: nome }),
+      h('span', { class: 'valor', text: reais(item.unitario) }),
+      h('span', { class: 'detalhe', text: [qtd && `${qtd} na nota`, String(item.un).toUpperCase() === 'KG' ? 'preço por kg' : '', igual && igual.nome !== nome ? `junto com "${igual.nome}"` : ''].filter(Boolean).join(' · ') }))) };
+  });
+  const botao = h('button', { class: 'btn', type: 'button' }, `Salvar ${linhas.length} preços`);
+  const contar = () => { const n = linhas.filter((l) => l.caixa.checked).length; botao.textContent = n ? `Salvar ${n} ${n === 1 ? 'preço' : 'preços'}` : 'Nada marcado'; botao.disabled = !n; };
+  for (const l of linhas) l.caixa.addEventListener('change', contar);
+  botao.addEventListener('click', () => salvarNota(nota, sel.value, opcoes, novaNome, linhas.filter((l) => l.caixa.checked)));
+  const jaLida = (E.notas || []).includes(nota.chave);
+  abrirPainel('Conferir a nota', h('div', { class: 'tela', style: 'padding:0' },
+    h('div', { class: 'resumo-nota' },
+      h('strong', { text: nota.loja.nome }),
+      h('span', { class: 'dica', text: enderecoBonito(nota.loja.endereco) }),
+      h('span', { text: [nota.data ? 'Compra de ' + dataCurta(nota.data) : '', nota.total ? 'total ' + reais(nota.total) : '', `${nota.itens.length} itens`].filter(Boolean).join(' · ') })),
+    jaLida ? h('p', { class: 'faixa-exemplo', text: 'Você já leu essa nota antes. Se salvar de novo, os preços só são atualizados.' }) : null,
+    h('label', {}, 'Qual loja é essa?', sel),
+    h('p', { class: 'dica', text: 'Desmarque o que não quer guardar. O preço guardado é o de uma unidade (ou de 1 kg).' }),
+    h('ul', { class: 'itens-nota' }, linhas.map((l) => l.li)),
+    h('div', { class: 'rodape-painel' }, botao)));
+  contar();
+}
+
+function salvarNota(nota, escolha, opcoes, novaNome, linhas) {
+  let m;
+  if (escolha === '__nova') {
+    m = { id: uid(), nome: novaNome, endereco: enderecoBonito(nota.loja.endereco), lat: null, lng: null, cnpj: nota.loja.cnpj };
+    E.mercados.push(m);
+    nominatim.buscar(nota.loja.endereco).then((r) => {
+      if (r && r[0]) { m.lat = +r[0].lat; m.lng = +r[0].lon; salvar(); renderizarTudo(); }
+    }).catch(() => {});
+  } else {
+    const o = opcoes.find((x) => x.id === escolha);
+    m = E.mercados.find((x) => x.id === escolha) || (o && o.loja ? garantirMercado(o.loja) : null);
+    if (!m) { avisar('Escolha a loja de novo.'); return; }
+    if (nota.loja.cnpj) m.cnpj = nota.loja.cnpj;
+  }
+  const data = nota.data || hoje();
+  for (const l of linhas) {
+    const p = garantirProduto(l.nome);
+    p.exemplo = false;
+    const atual = E.precos[p.id + '|' + m.id];
+    if (!atual || atual.d <= data) E.precos[p.id + '|' + m.id] = { v: Math.round(l.item.unitario * 100) / 100, d: data };
+  }
+  E.notas = (E.notas || []).filter((c) => c !== nota.chave).concat(nota.chave).slice(-300);
+  salvar();
+  fecharPainel();
+  renderizarTudo();
+  avisar(`${linhas.length} ${linhas.length === 1 ? 'preço anotado' : 'preços anotados'} em ${m.nome}.`);
 }
 
 function renderizarLista() {
@@ -1038,6 +1311,7 @@ function ligarEventos() {
     avisar(`${p.nome}: ${reais(valor)} anotado.`);
   });
   $('#btnNovoMercado').addEventListener('click', () => abrirNovoMercado());
+  $('#btnNota').addEventListener('click', abrirLeitorNota);
   $('#btnMapaMerc').addEventListener('click', () => {
     const div = $('#mapaMerc');
     div.hidden = !div.hidden;
