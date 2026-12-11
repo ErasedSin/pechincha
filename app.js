@@ -514,6 +514,29 @@ function lojasPerto() {
   return perto.lojas.map((l) => ({ ...l, dist: distanciaKm(E.local, l) * FATOR_RUA })).sort((a, b) => a.dist - b.dist);
 }
 
+let indiceLojas = null;
+async function lojasDoSite(local) {
+  if (!indiceLojas) {
+    const r = await fetch('data/lojas/index.json');
+    if (!r.ok) throw new Error('sem índice de lojas');
+    indiceLojas = await r.json();
+  }
+  const g = indiceLojas.grade;
+  const tipos = indiceLojas.tipos;
+  const raioMax = 15;
+  const dLat = raioMax / 111;
+  const dLng = raioMax / (111 * Math.cos(local.lat * Math.PI / 180));
+  const chaves = [];
+  for (let a = Math.floor((local.lat - dLat) * g); a <= Math.floor((local.lat + dLat) * g); a++) {
+    for (let b = Math.floor((local.lng - dLng) * g); b <= Math.floor((local.lng + dLng) * g); b++) chaves.push(`${a}_${b}`);
+  }
+  const partes = await Promise.all(chaves.map((k) => fetch(`data/lojas/${k}.json`).then((r) => (r.ok ? r.json() : [])).catch(() => null)));
+  if (partes.every((x) => x === null)) throw new Error('sem lojas');
+  const todas = partes.flat().filter(Boolean).map(([id, nome, tipo, marca, endereco, lat, lng]) => ({ id: 'osm-' + id, nome, tipo: tipos[tipo], marca, endereco, lat, lng, d: distanciaKm(local, { lat, lng }) }));
+  const raio = todas.filter((l) => l.tipo === 'supermarket' && l.d <= 3).length >= 5 ? 3 : 10;
+  return todas.filter((l) => l.d <= (l.tipo === 'wholesale' ? raioMax : raio)).map(({ d, ...l }) => l);
+}
+
 async function atualizarPerto(forcar) {
   if (!E.local || buscandoPerto) return;
   const fresco = perto && distanciaKm(perto, E.local) < 0.5 && Date.now() - perto.quando < 7 * 864e5;
@@ -521,8 +544,13 @@ async function atualizarPerto(forcar) {
   buscandoPerto = true;
   renderizarPerto();
   try {
-    let lojas = await consultarOverpass(E.local, 3000);
-    if (lojas.filter((l) => l.tipo === 'supermarket').length < 5) lojas = await consultarOverpass(E.local, 10000);
+    let lojas;
+    try {
+      lojas = await lojasDoSite(E.local);
+    } catch (_) {
+      lojas = await consultarOverpass(E.local, 3000);
+      if (lojas.filter((l) => l.tipo === 'supermarket').length < 5) lojas = await consultarOverpass(E.local, 10000);
+    }
     perto = { lat: E.local.lat, lng: E.local.lng, quando: Date.now(), lojas };
     try { localStorage.setItem(CHAVE_PERTO, JSON.stringify(perto)); } catch (_) { /* fica só na memória */ }
   } catch (_) {
@@ -580,6 +608,7 @@ function renderizarPerto() {
   const todas = lojasPerto();
   if (!todas) {
     resumo.textContent = '';
+    if (!$('#mapaMerc').hidden) desenharMapaMerc([]);
     ul.replaceChildren(buscandoPerto
       ? h('li', { class: 'vazio' }, h('p', { text: 'Procurando lojas perto de você...' }))
       : h('li', { class: 'vazio' }, h('p', { text: 'Não consegui buscar as lojas agora.' }),
@@ -631,7 +660,7 @@ function renderizarMercados() {
   const opcoes = [];
   if (salvos.length) opcoes.push(proximas.length ? h('optgroup', { label: 'Onde você já anotou' }, salvos) : salvos);
   if (proximas.length) opcoes.push(h('optgroup', { label: 'Perto de você' }, proximas.map((l) => h('option', { value: l.id, text: `${l.nome} (${km(l.dist)})` }))));
-  sel.replaceChildren(...(opcoes.length ? opcoes.flat() : [h('option', { value: '', text: 'Defina seu local ou cadastre um mercado' })]));
+  sel.replaceChildren(...(opcoes.length ? opcoes.flat() : [h('option', { value: '', text: E.local ? (buscandoPerto ? 'Procurando lojas...' : 'Cadastre um mercado em "+ Mercado"') : 'Defina seu local primeiro' })]));
   if (atual && [...sel.options].some((o) => o.value === atual)) sel.value = atual;
   renderizarPerto();
   if (E.local && !lojasPerto()) atualizarPerto();
