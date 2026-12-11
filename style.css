@@ -87,6 +87,7 @@ input, select {
   text-align: center;
 }
 .btn { background: var(--tinta); color: var(--fundo); }
+a.btn { display: inline-block; text-decoration: none; }
 .btn-sec { background: var(--superficie); border-color: var(--linha); }
 .btn-perigo { background: transparent; border-color: var(--preco); color: var(--preco); }
 .btn-mini { padding: 6px 10px; font-size: 13px; }

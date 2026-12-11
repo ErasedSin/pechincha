@@ -2,7 +2,9 @@
 
 Compara preço de mercado e de combustível perto de você e mostra a **economia de verdade**: a diferença de preço menos o que você gasta indo e voltando.
 
-**Abrir o app:** https://erasedsin.github.io/pechincha/ (no celular, use "Adicionar à tela inicial" para ele virar um app).
+**Abrir o app:** https://erasedsin.github.io/pechincha/
+
+**App para Android:** [baixar o APK](https://github.com/ErasedSin/pechincha/releases/latest/download/Pechincha.apk). No iPhone, use "Adicionar à Tela de Início" no Safari.
 
 ## O que ele faz
 

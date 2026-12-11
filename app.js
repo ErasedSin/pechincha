@@ -1505,6 +1505,7 @@ function ligarEventos() {
   $('#painel').addEventListener('click', (ev) => { if (ev.target.id === 'painel') fecharPainel(); });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('#painel').hidden) fecharPainel(); });
   for (const id of ['listaPostos', 'combResumo', 'listaPerto', 'listaMercados', 'itensLista', 'comparacao']) vigiarEntradas(document.getElementById(id));
+  $('#cartaoApp').hidden = window.matchMedia('(display-mode: standalone)').matches || /iPhone|iPad|iPod/.test(navigator.userAgent) || document.referrer.startsWith('android-app://');
 }
 
 ligarEventos();
