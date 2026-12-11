@@ -42,6 +42,49 @@ function h(tag, attrs, ...filhos) {
 
 const moeda = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const reais = (v) => moeda.format(v);
+
+const MOVIMENTO = window.matchMedia('(prefers-reduced-motion: no-preference)');
+const SUAVE = 'cubic-bezier(.2, .8, .2, 1)';
+
+function animar(el, quadros, opcoes) {
+  if (!MOVIMENTO.matches || !el || !el.animate) return null;
+  return el.animate(quadros, { duration: 280, easing: SUAVE, fill: 'backwards', ...opcoes });
+}
+
+function contarAte(el) {
+  const m = /R\$\s?([\d.]+,\d{2})/.exec(el.textContent);
+  if (!m || !MOVIMENTO.matches) return;
+  const alvo = Number(m[1].replace(/\./g, '').replace(',', '.'));
+  const molde = el.textContent;
+  const inicio = performance.now();
+  const passo = (agora) => {
+    const t = Math.min(1, (agora - inicio) / 700);
+    const v = alvo * (1 - Math.pow(1 - t, 3));
+    el.textContent = molde.replace(m[0], reais(v));
+    if (t < 1 && el.isConnected) requestAnimationFrame(passo);
+  };
+  requestAnimationFrame(passo);
+}
+
+function vigiarEntradas(el) {
+  const chave = (filho) => (filho.querySelector('h3, .valor, .nome') || filho).textContent;
+  let vistos = new Set();
+  new MutationObserver(() => {
+    const filhos = [...el.children];
+    let ordem = 0;
+    for (const filho of filhos) {
+      if (vistos.has(chave(filho)) || ordem >= 12) continue;
+      if (filho.classList.contains('destaque')) {
+        animar(filho, [{ opacity: 0, transform: 'scale(.92) rotate(-1.5deg)' }, { opacity: 1, transform: 'scale(1.02) rotate(.3deg)', offset: .7 }, { opacity: 1, transform: 'none' }], { duration: 420 });
+        for (const b of filho.querySelectorAll('b')) contarAte(b);
+      } else {
+        animar(filho, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { delay: ordem * 40 });
+      }
+      ordem++;
+    }
+    vistos = new Set(filhos.map(chave));
+  }).observe(el, { childList: true });
+}
 const km = (v) => (v < 10 ? v.toFixed(1).replace('.', ',') : Math.round(v)) + ' km';
 
 function lerNumero(texto) {
@@ -91,9 +134,15 @@ let avisoTimer;
 function avisar(texto) {
   const el = $('#aviso');
   el.textContent = texto;
+  el.getAnimations().forEach((a) => a.cancel());
   el.hidden = false;
   clearTimeout(avisoTimer);
-  avisoTimer = setTimeout(() => { el.hidden = true; }, 3200);
+  avisoTimer = setTimeout(() => {
+    const saida = animar(el, [{ opacity: 1 }, { opacity: 0, transform: 'translate(-50%, 8px)' }], { duration: 180, easing: 'ease-in', fill: 'forwards' });
+    if (!saida) { el.hidden = true; return; }
+    avisoTimer = setTimeout(() => saida.finish(), 400);
+    saida.finished.then(() => { el.hidden = true; saida.cancel(); }).catch(() => {});
+  }, 3200);
 }
 
 function estadoInicial() {
@@ -325,7 +374,7 @@ function mapaEm(id, centro, zoom) {
 function pino(cor, texto) {
   return L.divIcon({
     className: '',
-    html: `<div style="background:${cor};color:#13202b;font:800 13px/1 'Barlow Condensed',sans-serif;padding:4px 6px;border-radius:6px;border:2px solid #13202b;white-space:nowrap;transform:translate(-50%,-100%);display:inline-block">${texto}</div>`,
+    html: `<div class="pino${texto === 'você' ? ' pino-voce' : ''}" style="background:${cor};color:#13202b;font:800 13px/1 'Barlow Condensed',sans-serif;padding:4px 6px;border-radius:6px;border:2px solid #13202b;white-space:nowrap;transform:translate(-50%,-100%);display:inline-block">${texto}</div>`,
     iconSize: [0, 0],
   });
 }
@@ -723,11 +772,34 @@ function apagarProduto(id) {
 function abrirPainel(titulo, corpo) {
   $('#painelTitulo').textContent = titulo;
   $('#painelCorpo').replaceChildren(corpo);
-  $('#painel').hidden = false;
+  const painel = $('#painel');
+  const jaAberto = !painel.hidden && !fechandoPainel;
+  if (fechandoPainel) { fechandoPainel = null; painel.getAnimations({ subtree: true }).forEach((a) => a.cancel()); }
+  painel.hidden = false;
+  if (jaAberto) return;
+  animar(painel, [{ opacity: 0 }, { opacity: 1 }], { duration: 200 });
+  animar(painel.firstElementChild, [{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 340 });
 }
 
+let fechandoPainel = null;
 function fecharPainel() {
-  $('#painel').hidden = true;
+  const painel = $('#painel');
+  if (!painel.hidden && !fechandoPainel) {
+    const saida = animar(painel.firstElementChild, [{ transform: 'none' }, { transform: 'translateY(100%)' }], { duration: 220, easing: 'cubic-bezier(.4, 0, 1, 1)', fill: 'forwards' });
+    if (saida) {
+      animar(painel, [{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: 'forwards' });
+      fechandoPainel = saida;
+      setTimeout(() => { if (fechandoPainel === saida) saida.finish(); }, 400);
+      saida.finished.then(() => {
+        if (fechandoPainel !== saida) return;
+        fechandoPainel = null;
+        painel.hidden = true;
+        painel.getAnimations({ subtree: true }).forEach((a) => a.cancel());
+      }).catch(() => {});
+    } else {
+      painel.hidden = true;
+    }
+  }
   pararCamera();
   if (mapas.mapaMercado) { mapas.mapaMercado.remove(); delete mapas.mapaMercado; }
 }
@@ -1296,6 +1368,7 @@ function irPara(tela, focarBusca) {
   for (const s of document.querySelectorAll('.tela')) s.hidden = s.id !== 'tela-' + tela;
   for (const b of document.querySelectorAll('.abas button')) b.classList.toggle('ativa', b.dataset.tela === tela);
   window.scrollTo(0, 0);
+  animar($('#tela-' + tela), [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 240 });
   if (tela === 'combustivel') renderizarCombustivel();
   if (tela === 'ajustes') renderizarAjustes();
   if (tela === 'lista') renderizarLista();
@@ -1431,6 +1504,7 @@ function ligarEventos() {
   $('#painelFechar').addEventListener('click', fecharPainel);
   $('#painel').addEventListener('click', (ev) => { if (ev.target.id === 'painel') fecharPainel(); });
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !$('#painel').hidden) fecharPainel(); });
+  for (const id of ['listaPostos', 'combResumo', 'listaPerto', 'listaMercados', 'itensLista', 'comparacao']) vigiarEntradas(document.getElementById(id));
 }
 
 ligarEventos();

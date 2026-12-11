@@ -1,4 +1,4 @@
-const VERSAO = 'pechincha-5';
+const VERSAO = 'pechincha-6';
 const BASE = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png'];
 
 self.addEventListener('install', (ev) => {
